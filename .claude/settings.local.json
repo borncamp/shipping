@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(npx vitest *)",
+      "Bash(npx tsc *)",
+      "Bash(echo \"--- exit $? ---\")",
+      "WebFetch(domain:shopify.dev)",
+      "WebSearch",
+      "Bash(chmod +x deploy.sh)",
+      "Bash(bash -n deploy.sh)",
+      "Bash(./deploy.sh badcommand *)",
+      "Bash(npx wrangler *)",
+      "Bash(echo \"started pid $!\")",
+      "Bash(curl -sS http://localhost:8788/health)",
+      "Bash(curl -sS -o /dev/null -w '%{http_code}\\\\n' -X POST http://localhost:8788/api/admin/login -H 'Content-Type: application/json' -d '{\"password\":\"nope\"}')",
+      "Bash(curl -sS -o /dev/null -w '%{http_code}\\\\n' http://localhost:8788/api/admin/config)",
+      "Bash(curl -sS -c jar.txt -X POST http://localhost:8788/api/admin/login -H 'Content-Type: application/json' -d '{\"password\":\"smoke-password\"}')",
+      "Bash(curl -sS -b jar.txt http://localhost:8788/api/admin/config)",
+      "Bash(curl -sS -b jar.txt -X POST http://localhost:8788/api/admin/test-rate -H 'Content-Type: application/json' -d '{ *)",
+      "Bash(python3 -m json.tool)",
+      "Bash(python3 -c ' *)",
+      "Bash(pkill -f \"wrangler dev\")",
+      "Bash(npm ls *)",
+      "Bash(grep -vE \"^\\\\s*$\")"
+    ]
+  }
+}

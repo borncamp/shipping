@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shipping Calculator</title>
+<style>
+  :root {
+    --bg: #fbfbfa; --panel: #fff; --ink: #1a1a19; --muted: #6b6b66;
+    --line: #e3e3df; --accent: #2f6f4f; --warn: #8a5a00; --warn-bg: #fdf6e3;
+    --err: #a03028; --err-bg: #fdf0ef; --ok: #2f6f4f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a; --panel: #1e1e23; --ink: #ecece8; --muted: #9a9a94;
+      --line: #32323a; --accent: #6fbf95; --warn: #d9a441; --warn-bg: #2a2418;
+      --err: #e08078; --err-bg: #2c1c1b; --ok: #6fbf95;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+    padding: 18px 24px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .shop { color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 4px; padding: 12px 24px 0; flex-wrap: wrap; }
+  nav button {
+    background: none; border: 1px solid transparent; border-bottom: none;
+    padding: 8px 14px; border-radius: 7px 7px 0 0; cursor: pointer;
+    font: inherit; color: var(--muted);
+  }
+  nav button[aria-selected="true"] {
+    background: var(--panel); border-color: var(--line); color: var(--ink); font-weight: 600;
+  }
+  main { padding: 0 24px 64px; max-width: 1100px; }
+  section { border-top: 1px solid var(--line); padding-top: 20px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 16px; margin-bottom: 14px;
+  }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+  input, select {
+    font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--bg); color: var(--ink); min-width: 0;
+  }
+  input[type="number"] { width: 92px; }
+  input.tag { width: 150px; }
+  input.qty { width: 62px; }
+  button.act {
+    font: inherit; padding: 8px 14px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.tiny { padding: 3px 8px; font-size: 12px; border-radius: 6px; }
+  button.danger { color: var(--err); }
+  .loadout {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    padding: 8px; border: 1px dashed var(--line); border-radius: 8px; margin-bottom: 8px;
+  }
+  .plus { color: var(--muted); }
+  .hint { color: var(--muted); font-size: 13px; margin: 6px 0 14px; }
+  .warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn);
+          border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+  .err  { background: var(--err-bg); color: var(--err); border: 1px solid var(--err);
+          border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+        padding: 10px; overflow-x: auto; }
+  .bar { display: flex; gap: 10px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+  .status { font-size: 13px; color: var(--muted); }
+  .status.ok { color: var(--ok); }
+  .status.bad { color: var(--err); }
+  #login { max-width: 320px; margin: 80px auto; }
+  .scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+<div id="login" class="card" hidden>
+  <h1 style="margin:0 0 4px;font-size:16px">Shipping Calculator</h1>
+  <p class="hint">Enter the admin password.</p>
+  <div class="row">
+    <input type="password" id="pw" placeholder="Password" style="flex:1" autocomplete="current-password">
+    <button class="act primary" id="loginBtn">Sign in</button>
+  </div>
+  <p class="status bad" id="loginErr"></p>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <h1>Shipping Calculator</h1>
+    <span class="shop" id="shopName"></span>
+    <span style="flex:1"></span>
+    <button class="act tiny" id="logoutBtn">Sign out</button>
+  </header>
+  <nav id="tabs"></nav>
+  <main id="view"></main>
+</div>
+
+<script>
+const TABS = ["Boxes", "Services", "Settings", "Test Rate", "Logs"];
+let tab = "Boxes";
+let config = null;
+let logs = [];
+let testResult = null;
+let testForm = {
+  items: [{ tag: "", quantity: 1, weightLb: 5 }],
+  destination: { address1: "", city: "", province: "", postal_code: "", country: "US", company_name: "" },
+};
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+};
+const money = (cents) => `$${(Number(cents) / 100).toFixed(2)}`;
+
+// Tag autocomplete, shared by the loadout editor and the Test Rate cart.
+const datalist = el("datalist", { id: "known-tags" });
+document.body.append(datalist);
+function syncTags() {
+  const tags = new Set(config?.knownTags ?? []);
+  for (const box of config?.boxes ?? []) {
+    for (const loadout of box.loadouts ?? []) {
+      for (const tag of Object.keys(loadout.items ?? {})) tags.add(tag);
+    }
+  }
+  datalist.replaceChildren(...[...tags].sort().map((t) => el("option", { value: t })));
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(`/api/admin${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  if (res.status === 401) { showLogin(); throw new Error("Unauthorized"); }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  return body;
+}
+
+function showLogin(message) {
+  $("login").hidden = false;
+  $("app").hidden = true;
+  $("loginErr").textContent = message || "";
+}
+
+$("loginBtn").onclick = async () => {
+  try {
+    await api("/login", { method: "POST", body: JSON.stringify({ password: $("pw").value }) });
+    $("login").hidden = true;
+    await boot();
+  } catch (e) { $("loginErr").textContent = e.message; }
+};
+$("pw").onkeydown = (e) => { if (e.key === "Enter") $("loginBtn").click(); };
+$("logoutBtn").onclick = async () => { await api("/logout", { method: "POST" }); showLogin(); };
+
+async function boot() {
+  config = await api("/config");
+  $("app").hidden = false;
+  $("shopName").textContent = config.shop.domain || "";
+  renderTabs();
+  render();
+}
+
+function renderTabs() {
+  const nav = $("tabs");
+  nav.replaceChildren(...TABS.map((name) => {
+    const b = el("button", { onclick: () => { tab = name; renderTabs(); render(); } }, name);
+    b.setAttribute("aria-selected", String(tab === name));
+    return b;
+  }));
+}
+
+function render() {
+  syncTags();
+  const view = $("view");
+  if (tab === "Boxes") view.replaceChildren(renderBoxes());
+  else if (tab === "Services") view.replaceChildren(renderServices());
+  else if (tab === "Settings") view.replaceChildren(renderSettings());
+  else if (tab === "Test Rate") view.replaceChildren(renderTest());
+  else view.replaceChildren(renderLogs());
+}
+
+function status(node, text, ok = true) {
+  const s = el("span", { className: `status ${ok ? "ok" : "bad"}` }, text);
+  node.replaceChildren(s);
+  if (ok) setTimeout(() => s.remove(), 3000);
+}
+
+// --- Boxes -----------------------------------------------------------------
+
+function renderBoxes() {
+  const section = el("section");
+  section.append(el("p", { className: "hint" },
+    "Each row under a box is one permitted combination. Rows are maximal: any subset is " +
+    "automatically allowed, so you never list partial fills. A mix is only legal if some " +
+    "row actually contains it."));
+
+  for (const warning of config.validation?.warnings ?? []) {
+    section.append(el("div", { className: "warn" }, warning));
+  }
+
+  config.boxes.forEach((box, index) => section.append(boxCard(box, index)));
+
+  const bar = el("div", { className: "bar" });
+  const msg = el("span");
+  bar.append(
+    el("button", {
+      className: "act", onclick: () => {
+        config.boxes.push({
+          name: "New box", lengthIn: 24, widthIn: 12, heightIn: 12,
+          tareWeightLb: 1, maxWeightLb: 150, costHintCents: null, loadouts: [],
+        });
+        render();
+      },
+    }, "Add box"),
+    el("button", {
+      className: "act primary", onclick: async () => {
+        try {
+          const saved = await api("/boxes", { method: "PUT", body: JSON.stringify(config.boxes) });
+          config.boxes = saved.boxes;
+          config.validation = saved.validation;
+          render();
+          status($("saveMsg"), "Saved");
+        } catch (e) { status($("saveMsg"), e.message, false); }
+      },
+    }, "Save boxes"),
+    Object.assign(msg, { id: "saveMsg" }),
+  );
+  section.append(bar);
+  return section;
+}
+
+function boxCard(box, index) {
+  const card = el("div", { className: "card" });
+  const num = (key, label, step = "1") => {
+    const input = el("input", {
+      type: "number", step, value: box[key] ?? "",
+      oninput: (e) => { box[key] = e.target.value === "" ? null : Number(e.target.value); },
+    });
+    return el("div", {}, el("label", {}, label), input);
+  };
+
+  card.append(el("div", { className: "row" },
+    el("div", { style: "flex:1;min-width:180px" },
+      el("label", {}, "Name"),
+      el("input", {
+        value: box.name, style: "width:100%",
+        oninput: (e) => { box.name = e.target.value; },
+      })),
+    num("lengthIn", "Length (in)", "0.1"),
+    num("widthIn", "Width (in)", "0.1"),
+    num("heightIn", "Height (in)", "0.1"),
+    num("tareWeightLb", "Tare (lb)", "0.1"),
+    num("maxWeightLb", "Max wt (lb)", "0.1"),
+    num("costHintCents", "Cost hint (¢)"),
+    el("button", {
+      className: "act tiny danger",
+      onclick: () => { config.boxes.splice(index, 1); render(); },
+    }, "Delete box"),
+  ));
+
+  const dim = (box.lengthIn * box.widthIn * box.heightIn) / 139;
+  card.append(el("p", { className: "hint" },
+    `Dimensional weight ${dim.toFixed(1)} lb — UPS bills the greater of this and actual weight.`));
+
+  card.append(el("label", {}, "Permitted combinations"));
+  (box.loadouts ?? []).forEach((loadout, li) => card.append(loadoutRow(box, loadout, li)));
+
+  card.append(el("button", {
+    className: "act tiny",
+    onclick: () => { (box.loadouts ??= []).push({ items: {} }); render(); },
+  }, "Add combination"));
+
+  return card;
+}
+
+function loadoutRow(box, loadout, li) {
+  const row = el("div", { className: "loadout" });
+  const entries = Object.entries(loadout.items ?? {});
+
+  entries.forEach(([tag, qty], ei) => {
+    if (ei > 0) row.append(el("span", { className: "plus" }, "+"));
+    row.append(el("input", {
+      className: "qty", type: "number", min: "1", value: qty,
+      oninput: (e) => { loadout.items[tag] = Math.max(1, Number(e.target.value) || 1); },
+    }));
+    row.append(el("span", { className: "plus" }, "×"));
+
+    const tagInput = el("input", {
+      className: "tag", value: tag, placeholder: "Shopify tag",
+      onchange: (e) => {
+        const next = e.target.value.trim();
+        const items = {};
+        for (const [k, v] of Object.entries(loadout.items)) items[k === tag ? next : k] = v;
+        delete items[""];
+        loadout.items = items;
+        render();
+      },
+    });
+    tagInput.setAttribute("list", "known-tags");
+    row.append(tagInput);
+
+    row.append(el("button", {
+      className: "act tiny danger",
+      onclick: () => { delete loadout.items[tag]; render(); },
+    }, "×"));
+  });
+
+  row.append(el("button", {
+    className: "act tiny",
+    onclick: () => {
+      let name = "NewTag", n = 1;
+      while (name in loadout.items) name = `NewTag${++n}`;
+      loadout.items[name] = 1;
+      render();
+    },
+  }, "+ tag"));
+
+  row.append(el("span", { style: "flex:1" }));
+  row.append(el("button", {
+    className: "act tiny danger",
+    onclick: () => { box.loadouts.splice(li, 1); render(); },
+  }, "Remove combination"));
+
+  return row;
+}
+
+// --- Services ---------------------------------------------------------------
+
+function renderServices() {
+  const section = el("section");
+  section.append(el("p", { className: "hint" },
+    "Checkout price = UPS published rate × (1 + adjust) + flat, floored at the minimum, " +
+    "plus the handling fee from Settings. Use a negative adjust to approximate what " +
+    "Shopify Shipping actually bills you for the label."));
+
+  const table = el("table");
+  table.append(el("thead", {}, el("tr", {},
+    el("th", {}, "On"), el("th", {}, "UPS service"), el("th", {}, "Shown to customer"),
+    el("th", {}, "Adjust %"), el("th", {}, "Flat (¢)"), el("th", {}, "Min (¢)"), el("th", {}))));
+
+  const body = el("tbody");
+  config.services.forEach((service, index) => {
+    body.append(el("tr", {},
+      el("td", {}, el("input", {
+        type: "checkbox", checked: service.enabled,
+        onchange: (e) => { service.enabled = e.target.checked; },
+      })),
+      el("td", {}, el("code", {}, service.upsServiceCode),
+        " ", config.upsServiceNames[service.upsServiceCode] ?? ""),
+      el("td", {}, el("input", {
+        value: service.displayName,
+        oninput: (e) => { service.displayName = e.target.value; },
+      })),
+      el("td", {}, el("input", {
+        type: "number", step: "1", value: Math.round(service.percentAdjust * 100),
+        oninput: (e) => { service.percentAdjust = Number(e.target.value) / 100; },
+      })),
+      el("td", {}, el("input", {
+        type: "number", value: service.flatAdjustCents,
+        oninput: (e) => { service.flatAdjustCents = Number(e.target.value) || 0; },
+      })),
+      el("td", {}, el("input", {
+        type: "number", value: service.minPriceCents,
+        oninput: (e) => { service.minPriceCents = Number(e.target.value) || 0; },
+      })),
+      el("td", {}, el("button", {
+        className: "act tiny danger",
+        onclick: () => { config.services.splice(index, 1); render(); },
+      }, "×")),
+    ));
+  });
+  table.append(body);
+  section.append(el("div", { className: "scroll" }, table));
+
+  const picker = el("select");
+  for (const [code, name] of Object.entries(config.upsServiceNames)) {
+    picker.append(el("option", { value: code }, `${code} — ${name}`));
+  }
+
+  const msg = el("span", { id: "svcMsg" });
+  section.append(el("div", { className: "bar" },
+    picker,
+    el("button", {
+      className: "act", onclick: () => {
+        const code = picker.value;
+        if (config.services.some((s) => s.upsServiceCode === code)) return;
+        config.services.push({
+          upsServiceCode: code, displayName: config.upsServiceNames[code],
+          enabled: true, sortOrder: config.services.length,
+          percentAdjust: 0, flatAdjustCents: 0, minPriceCents: 0,
+        });
+        render();
+      },
+    }, "Add service"),
+    el("button", {
+      className: "act primary", onclick: async () => {
+        try {
+          const saved = await api("/services", { method: "PUT", body: JSON.stringify(config.services) });
+          config.services = saved.services;
+          status($("svcMsg"), "Saved");
+        } catch (e) { status($("svcMsg"), e.message, false); }
+      },
+    }, "Save services"),
+    msg,
+  ));
+  return section;
+}
+
+// --- Settings ---------------------------------------------------------------
+
+function renderSettings() {
+  const s = config.settings;
+  const section = el("section");
+  const field = (label, node) => el("div", {}, el("label", {}, label), node);
+
+  const originField = (key, label) => field(label, el("input", {
+    value: s.origin[key] ?? "",
+    oninput: (e) => { s.origin[key] = e.target.value; },
+  }));
+
+  const card = el("div", { className: "card" });
+  card.append(el("label", {}, "Origin override (blank uses the origin Shopify sends)"));
+  card.append(el("div", { className: "row" },
+    originField("address1", "Address"), originField("city", "City"),
+    originField("province", "State"), originField("postalCode", "ZIP"),
+    originField("country", "Country"),
+  ));
+  section.append(card);
+
+  const select = (value, options, onchange) => {
+    const node = el("select", { onchange: (e) => onchange(e.target.value) });
+    for (const [val, label] of options) {
+      node.append(el("option", { value: val, selected: val === value }, label));
+    }
+    return node;
+  };
+
+  const card2 = el("div", { className: "card" });
+  card2.append(el("div", { className: "row" },
+    field("UPS environment", select(s.upsEnv, [["cie", "CIE (test)"], ["production", "Production"]],
+      (v) => { s.upsEnv = v; })),
+    field("Rate type", select(s.customerClassification,
+      [["01", "01 — Daily rates"], ["04", "04 — Retail rates"], ["00", "00 — Account rates"]],
+      (v) => { s.customerClassification = v; })),
+    field("Residential by default", select(String(s.residentialDefault),
+      [["true", "Yes"], ["false", "No"]], (v) => { s.residentialDefault = v === "true"; })),
+    field("Handling fee (¢)", el("input", {
+      type: "number", value: s.handlingFeeCents,
+      oninput: (e) => { s.handlingFeeCents = Number(e.target.value) || 0; },
+    })),
+  ));
+  card2.append(el("p", { className: "hint" },
+    "Residential adds a UPS surcharge. A destination with a company name is always " +
+    "treated as commercial."));
+  section.append(card2);
+
+  const card3 = el("div", { className: "card" });
+  card3.append(el("div", { className: "row" },
+    field("If UPS fails", select(s.fallbackMode,
+      [["flat_per_box", "Show a flat estimate per box"], ["none", "Show nothing (use Shopify's static rates)"]],
+      (v) => { s.fallbackMode = v; })),
+    field("Fallback per box (¢)", el("input", {
+      type: "number", value: s.fallbackCentsPerBox,
+      oninput: (e) => { s.fallbackCentsPerBox = Number(e.target.value) || 0; },
+    })),
+    field("Items with no configured tag", select(s.unmatchedTagBehavior,
+      [["own_box", "Ship each in its own smallest box"], ["ignore", "Ignore them"],
+       ["error", "Return no rates"]],
+      (v) => { s.unmatchedTagBehavior = v; })),
+  ));
+  section.append(card3);
+
+  const msg = el("span", { id: "setMsg" });
+  section.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act primary", onclick: async () => {
+        try {
+          const saved = await api("/settings", { method: "PUT", body: JSON.stringify(s) });
+          config.settings = saved.settings;
+          status($("setMsg"), "Saved");
+        } catch (e) { status($("setMsg"), e.message, false); }
+      },
+    }, "Save settings"),
+    el("button", {
+      className: "act", onclick: async () => {
+        status($("setMsg"), "Registering with Shopify…");
+        try {
+          const r = await api("/register", { method: "POST" });
+          const lines = [
+            r.carrierServiceCreated ? "Created carrier service." : "Carrier service already registered.",
+            r.profileAttached ? `Attached to ${r.zonesAttached} shipping zone(s).`
+                              : "NOT attached to a shipping profile.",
+            `Webhooks created: ${r.webhooksCreated.length}. Products cached: ${r.productsCached}.`,
+            ...r.manualSteps, ...r.warnings,
+          ];
+          $("regOut").replaceChildren(el("pre", {}, lines.join("\n")));
+          status($("setMsg"), "Done");
+        } catch (e) { status($("setMsg"), e.message, false); }
+      },
+    }, "Register with Shopify"),
+    msg,
+  ));
+  section.append(el("div", { id: "regOut" }));
+
+  if (config.shop.callbackUrl) {
+    section.append(el("p", { className: "hint" }, "Carrier callback URL:"),
+      el("pre", {}, config.shop.callbackUrl));
+  }
+  return section;
+}
+
+// --- Test Rate --------------------------------------------------------------
+
+function renderTest() {
+  const section = el("section");
+  section.append(el("p", { className: "hint" },
+    "Quote a hypothetical cart by tag. Compare the UPS base price against what Shopify " +
+    "Shipping actually charges for the same boxes, then tune the adjust % on the " +
+    "Services tab until they line up."));
+
+  const card = el("div", { className: "card" });
+  card.append(el("label", {}, "Cart"));
+  testForm.items.forEach((item, index) => {
+    const row = el("div", { className: "row", style: "margin-bottom:8px" });
+    const tagInput = el("input", {
+      className: "tag", value: item.tag, placeholder: "Tag",
+      oninput: (e) => { item.tag = e.target.value; },
+    });
+    tagInput.setAttribute("list", "known-tags");
+    row.append(
+      el("div", {}, el("label", {}, "Qty"), el("input", {
+        className: "qty", type: "number", min: "1", value: item.quantity,
+        oninput: (e) => { item.quantity = Number(e.target.value) || 1; },
+      })),
+      el("div", {}, el("label", {}, "Tag"), tagInput),
+      el("div", {}, el("label", {}, "Weight each (lb)"), el("input", {
+        type: "number", step: "0.1", value: item.weightLb,
+        oninput: (e) => { item.weightLb = Number(e.target.value) || 0; },
+      })),
+      el("button", {
+        className: "act tiny danger",
+        onclick: () => { testForm.items.splice(index, 1); render(); },
+      }, "×"),
+    );
+    card.append(row);
+  });
+  card.append(el("button", {
+    className: "act tiny",
+    onclick: () => { testForm.items.push({ tag: "", quantity: 1, weightLb: 5 }); render(); },
+  }, "Add line"));
+  section.append(card);
+
+  const dest = testForm.destination;
+  const destField = (key, label) => el("div", {}, el("label", {}, label), el("input", {
+    value: dest[key] ?? "", oninput: (e) => { dest[key] = e.target.value; },
+  }));
+  const card2 = el("div", { className: "card" });
+  card2.append(el("label", {}, "Destination"));
+  card2.append(el("div", { className: "row" },
+    destField("address1", "Address"), destField("city", "City"),
+    destField("province", "State"), destField("postal_code", "ZIP"),
+    destField("country", "Country"), destField("company_name", "Company (blank = residential)"),
+  ));
+  section.append(card2);
+
+  const msg = el("span", { id: "testMsg" });
+  section.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act primary", onclick: async () => {
+        status($("testMsg"), "Quoting…");
+        try {
+          testResult = await api("/test-rate", { method: "POST", body: JSON.stringify(testForm) });
+          render();
+        } catch (e) { status($("testMsg"), e.message, false); }
+      },
+    }, "Get rates"),
+    msg,
+  ));
+
+  if (testResult) section.append(testOutput(testResult));
+  return section;
+}
+
+function testOutput(result) {
+  const wrap = el("div");
+  if (result.error) wrap.append(el("div", { className: "err" }, result.error));
+  for (const warning of result.warnings ?? []) {
+    wrap.append(el("div", { className: "warn" }, warning));
+  }
+  if (result.fallbackUsed) {
+    wrap.append(el("div", { className: "warn" }, "UPS did not answer — this is the fallback estimate."));
+  }
+
+  const packing = el("div", { className: "card" });
+  packing.append(el("label", {}, `Packing — ${result.packing.boxes.length} box(es)`
+    + (result.packing.exact ? "" : " (greedy fallback)")));
+  const pt = el("table");
+  pt.append(el("thead", {}, el("tr", {},
+    el("th", {}, "Box"), el("th", {}, "Contents"),
+    el("th", {}, "Actual lb"), el("th", {}, "Billable lb"))));
+  const pb = el("tbody");
+  for (const box of result.packing.boxes) {
+    pb.append(el("tr", {},
+      el("td", {}, box.name),
+      el("td", {}, box.contents.join(", ") || "—"),
+      el("td", {}, box.weightLb.toFixed(1)),
+      el("td", {}, box.billableWeightLb.toFixed(1))));
+  }
+  pt.append(pb);
+  packing.append(el("div", { className: "scroll" }, pt));
+  if (result.packing.unmatched.length) {
+    packing.append(el("p", { className: "hint" },
+      `Unmatched: ${result.packing.unmatched.join(", ")}`));
+  }
+  wrap.append(packing);
+
+  const rates = el("div", { className: "card" });
+  rates.append(el("label", {}, "Rates"));
+  const rt = el("table");
+  rt.append(el("thead", {}, el("tr", {},
+    el("th", {}, "Service"), el("th", {}, "UPS base"), el("th", {}, "Checkout price"),
+    el("th", {}, "Delta"), el("th", {}, "Transit"))));
+  const rb = el("tbody");
+  const upsByCode = new Map((result.upsRates ?? []).map((r) => [`UPS_${r.serviceCode}`, r]));
+  for (const rate of result.rates) {
+    const ups = upsByCode.get(rate.service_code);
+    const base = ups ? Math.round(ups.totalCharges * 100) : null;
+    const price = Number(rate.total_price);
+    rb.append(el("tr", {},
+      el("td", {}, rate.service_name),
+      el("td", {}, base === null ? "—" : money(base)),
+      el("td", {}, money(price)),
+      el("td", {}, base === null ? "—"
+        : `${price >= base ? "+" : ""}${(((price - base) / base) * 100).toFixed(1)}%`),
+      el("td", {}, ups?.businessDaysInTransit ? `${ups.businessDaysInTransit} days` : "—")));
+  }
+  rt.append(rb);
+  rates.append(el("div", { className: "scroll" }, rt));
+  rates.append(el("p", { className: "hint" }, `Quoted in ${result.durationMs} ms.`));
+  wrap.append(rates);
+  return wrap;
+}
+
+// --- Logs -------------------------------------------------------------------
+
+function renderLogs() {
+  const section = el("section");
+  section.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act", onclick: async () => { logs = await api("/logs?limit=50"); render(); },
+    }, "Refresh")));
+
+  if (!logs.length) {
+    section.append(el("p", { className: "hint" }, "No rate requests logged yet."));
+    return section;
+  }
+
+  for (const entry of logs) {
+    const card = el("div", { className: "card" });
+    const when = new Date(entry.ts * 1000).toLocaleString();
+    card.append(el("div", { className: "row" },
+      el("strong", {}, when),
+      el("span", { className: "status" }, `${entry.durationMs} ms`),
+      entry.error ? el("span", { className: "status bad" }, entry.error) : null));
+
+    const boxes = entry.packing?.boxes ?? [];
+    if (boxes.length) {
+      card.append(el("p", { className: "hint" },
+        boxes.map((b) => `${b.name} [${b.contents.join(", ")}]`).join("  •  ")));
+    }
+    const rates = entry.rates ?? [];
+    if (rates.length) {
+      card.append(el("p", { className: "hint" },
+        rates.map((r) => `${r.service_name} ${money(r.total_price)}`).join("  •  ")));
+    }
+    section.append(card);
+  }
+  return section;
+}
+
+// --- boot -------------------------------------------------------------------
+
+boot().catch(() => showLogin());
+</script>
+</body>
+</html>

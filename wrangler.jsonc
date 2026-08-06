@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shipping-calc",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "observability": { "enabled": true },
+
+  // `./deploy.sh setup` fills in database_id after creating the database.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shipping-calc",
+      "database_id": "PLACEHOLDER_RUN_DEPLOY_SH_SETUP",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS"
+  },
+
+  "vars": {
+    "UPS_ENV": "cie"
+  }
+}

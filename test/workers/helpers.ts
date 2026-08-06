@@ -1,0 +1,132 @@
+import { env } from "cloudflare:test";
+import schema from "../../migrations/0001_init.sql?raw";
+
+/**
+ * Apply the real migration to the test database. Using the actual migration file
+ * rather than a hand-maintained fixture means schema drift breaks tests instead
+ * of hiding.
+ */
+export async function applySchema(): Promise<void> {
+  const statements = schema
+    .split("\n")
+    .map((line) => line.replace(/--.*$/, ""))
+    .join("\n")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const statement of statements) {
+    await env.DB.prepare(statement).run();
+  }
+}
+
+export async function resetDatabase(): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`,
+  ).all<{ name: string }>();
+
+  for (const { name } of results) {
+    await env.DB.prepare(`DROP TABLE IF EXISTS "${name}"`).run();
+  }
+  await applySchema();
+}
+
+/** A shop row plus the example box table, matching what a fresh install gets. */
+export async function seedShop(domain = "test-shop.myshopify.com"): Promise<{
+  shopId: number;
+  callbackToken: string;
+}> {
+  const { ensureShop } = await import("../../src/config/seed.js");
+  const { shopId, callbackToken } = await ensureShop(env.DB, domain);
+  return { shopId, callbackToken };
+}
+
+/** Log in to the admin API and return a Cookie header value. */
+export async function adminCookie(worker: {
+  fetch: (request: Request) => Promise<Response>;
+}): Promise<string> {
+  const response = await worker.fetch(
+    new Request("https://example.com/api/admin/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: "test-password" }),
+    }),
+  );
+  const setCookie = response.headers.get("Set-Cookie") ?? "";
+  return setCookie.split(";")[0] ?? "";
+}
+
+export async function shopifyHmac(body: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(body),
+  );
+  let binary = "";
+  for (const byte of new Uint8Array(signature)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/** A realistic Shopify carrier-service callback payload. */
+export function carrierPayload(
+  items: Array<{ productId: number; quantity: number; grams: number }>,
+) {
+  return {
+    rate: {
+      origin: {
+        country: "US",
+        postal_code: "97201",
+        province: "OR",
+        city: "Portland",
+        address1: "100 Grove Rd",
+      },
+      destination: {
+        country: "US",
+        postal_code: "78701",
+        province: "TX",
+        city: "Austin",
+        address1: "55 Elm St",
+      },
+      items: items.map((item, index) => ({
+        name: `Item ${index}`,
+        sku: `SKU${index}`,
+        quantity: item.quantity,
+        grams: item.grams,
+        price: 9900,
+        vendor: "Nursery",
+        requires_shipping: true,
+        taxable: true,
+        fulfillment_service: "manual",
+        properties: null,
+        product_id: item.productId,
+        variant_id: 1000 + index,
+      })),
+      currency: "USD",
+      locale: "en",
+    },
+  };
+}
+
+/** A UPS Shoptimeintransit response body with the given per-service totals. */
+export function upsRateResponse(services: Record<string, number>) {
+  return {
+    RateResponse: {
+      RatedShipment: Object.entries(services).map(([code, total]) => ({
+        Service: { Code: code },
+        TotalCharges: { CurrencyCode: "USD", MonetaryValue: total.toFixed(2) },
+        TimeInTransit: {
+          ServiceSummary: {
+            EstimatedArrival: { Arrival: { Date: "20260212" }, BusinessDaysInTransit: "4" },
+          },
+        },
+      })),
+    },
+  };
+}
