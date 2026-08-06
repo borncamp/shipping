@@ -32,6 +32,8 @@ interface Placement {
 
 interface SearchNode {
   costCents: number;
+  /** Tie-breaker: at equal cost, fewer packages is always better to ship. */
+  boxCount: number;
   placements: Placement[];
 }
 
@@ -131,7 +133,7 @@ export function pack(
   }
 
   function solve(remaining: number[]): SearchNode | null {
-    if (remaining.every((c) => c === 0)) return { costCents: 0, placements: [] };
+    if (remaining.every((c) => c === 0)) return { costCents: 0, boxCount: 0, placements: [] };
 
     const key = remaining.join(",");
     const cached = memo.get(key);
@@ -149,7 +151,7 @@ export function pack(
       if (remaining[i]! === 0) continue;
       if (pivot === -1 || optionCount[i]! < optionCount[pivot]!) pivot = i;
     }
-    if (pivot === -1) return { costCents: 0, placements: [] };
+    if (pivot === -1) return { costCents: 0, boxCount: 0, placements: [] };
 
     let best: SearchNode | null = null;
 
@@ -161,8 +163,14 @@ export function pack(
       if (sub === null) continue;
 
       const cost = placement.costCents + sub.costCents;
-      if (best === null || cost < best.costCents) {
-        best = { costCents: cost, placements: [placement, ...sub.placements] };
+      const boxCount = sub.boxCount + 1;
+      const better =
+        best === null ||
+        cost < best.costCents ||
+        (cost === best.costCents && boxCount < best.boxCount);
+
+      if (better) {
+        best = { costCents: cost, boxCount, placements: [placement, ...sub.placements] };
       }
     }
 
@@ -337,7 +345,7 @@ function greedyPack(
     placements.push(best);
   }
 
-  return { costCents: total, placements };
+  return { costCents: total, boxCount: placements.length, placements };
 }
 
 /**

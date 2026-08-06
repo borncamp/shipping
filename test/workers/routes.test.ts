@@ -141,6 +141,55 @@ describe("POST /carrier/rate/:token", () => {
   });
 });
 
+describe("POST /carrier/rate/:token — latency", () => {
+  it("answers a large cart well inside Shopify's 10s budget", async () => {
+    // Shopify allows 10s with no retries. This covers D1 reads, tag resolution,
+    // packing, and the UPS round trip end to end.
+    const started = Date.now();
+    const response = await post(
+      `/carrier/rate/${callbackToken}`,
+      carrierPayload([
+        { productId: 111, quantity: 12, grams: 2268 },
+        { productId: 222, quantity: 18, grams: 1361 },
+      ]),
+    );
+    const elapsed = Date.now() - started;
+
+    expect(response.status).toBe(200);
+    expect(elapsed).toBeLessThan(3000);
+    const body = await response.json<{ rates: any[] }>();
+    expect(body.rates.length).toBeGreaterThan(0);
+  });
+
+  it("answers fast even when UPS is failing", async () => {
+    http.rating = { status: 500, body: {} };
+
+    const started = Date.now();
+    const response = await post(
+      `/carrier/rate/${callbackToken}`,
+      carrierPayload([{ productId: 111, quantity: 4, grams: 2268 }]),
+    );
+    const elapsed = Date.now() - started;
+
+    expect(response.status).toBe(200);
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it("still returns rates when the rate log write fails", async () => {
+    // Logging happens in waitUntil and must never affect the customer.
+    await env.DB.prepare(`DROP TABLE rate_log`).run();
+
+    const response = await post(
+      `/carrier/rate/${callbackToken}`,
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json<{ rates: any[] }>();
+    expect(body.rates.length).toBeGreaterThan(0);
+  });
+});
+
 describe("POST /webhooks/shopify", () => {
   const secret = "test-webhook-secret";
 
@@ -459,6 +508,55 @@ describe("admin API", () => {
     expect(body.length).toBeGreaterThan(0);
     expect(body[0]).toHaveProperty("packing");
     expect(body[0]).toHaveProperty("rates");
+  });
+
+  it("runs Shopify registration and reports what it did", async () => {
+    const cookie = await login();
+    http.graphql = {
+      CarrierServices: { carrierServices: { nodes: [] } },
+      CarrierServiceCreate: {
+        carrierServiceCreate: {
+          carrierService: { id: "gid://shopify/DeliveryCarrierService/9", active: true },
+          userErrors: [],
+        },
+      },
+      DeliveryProfiles: { deliveryProfiles: { nodes: [] } },
+      WebhookSubscriptions: { webhookSubscriptions: { nodes: [] } },
+      WebhookSubscriptionCreate: {
+        webhookSubscriptionCreate: { webhookSubscription: { id: "gid://w" }, userErrors: [] },
+      },
+      AllProducts: {
+        products: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+      },
+    };
+
+    const response = await post("/api/admin/register", {}, { Cookie: cookie });
+
+    expect(response.status).toBe(200);
+    const body = await response.json<any>();
+    expect(body.carrierServiceId).toBe("gid://shopify/DeliveryCarrierService/9");
+    expect(body.callbackUrl).toContain("/carrier/rate/");
+    // No delivery profile in this store, so it must hand back manual steps.
+    expect(body.manualSteps).toHaveLength(1);
+  });
+
+  it("returns 500 with a readable message when registration fails", async () => {
+    const cookie = await login();
+    http.graphql = {
+      CarrierServices: { carrierServices: { nodes: [] } },
+      CarrierServiceCreate: {
+        carrierServiceCreate: { carrierService: null, userErrors: [] },
+      },
+    };
+
+    const response = await post("/api/admin/register", {}, { Cookie: cookie });
+
+    expect(response.status).toBe(500);
+    expect((await response.json<any>()).error).toMatch(/carrier-calculated shipping/i);
+  });
+
+  it("refuses registration without a session", async () => {
+    expect((await post("/api/admin/register", {})).status).toBe(401);
   });
 
   it("clears the session on logout", async () => {

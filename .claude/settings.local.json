@@ -22,7 +22,9 @@
       "Bash(python3 -c ' *)",
       "Bash(pkill -f \"wrangler dev\")",
       "Bash(npm ls *)",
-      "Bash(grep -vE \"^\\\\s*$\")"
+      "Bash(grep -vE \"^\\\\s*$\")",
+      "Bash(grep -n \"costCents: 0, placements: \\\\[\\\\]\\\\|const cost = placement.costCents\\\\|best = { costCents\\\\|if \\(best === null || cost < best.costCents\\)\\\\|costCents: total, placements\" src/packing/pack.ts)",
+      "Bash(python3 -)"
     ]
   }
 }

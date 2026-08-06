@@ -87,8 +87,8 @@ check this first if nothing shows up.
 ./deploy.sh dev         # run locally against a local D1
 ./deploy.sh logs        # tail production logs
 
-npm test                # all 166 tests
-npm run test:unit       # pure logic only, ~50ms
+npm test                # all 243 tests
+npm run test:unit       # pure logic only, ~1s
 npm run test:workers    # D1-backed integration, runs in workerd
 npm run typecheck
 ```

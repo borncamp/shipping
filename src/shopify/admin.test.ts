@@ -95,7 +95,7 @@ describe("createAdminClient", () => {
     const client = createAdminClient("shop.myshopify.com", "shpat_x", "2026-10");
 
     await expect(client.request("query X { a }")).rejects.toSatisfy(
-      (error: Error) => error.message.length < 1000,
+      (error) => (error as Error).message.length < 1000,
     );
   });
 
