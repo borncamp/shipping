@@ -141,6 +141,93 @@ describe("POST /carrier/rate/:token", () => {
   });
 });
 
+describe("POST /carrier/rate/:token — rate visibility", () => {
+  async function setMode(mode: string, keyword = "Biggles McGoo") {
+    await env.DB.prepare(
+      `UPDATE settings SET rate_mode = ?, test_mode_keyword = ? WHERE shop_id = ?`,
+    )
+      .bind(mode, keyword, shopId)
+      .run();
+  }
+  const enableTestMode = (keyword = "Biggles McGoo") => setMode("test", keyword);
+
+  it("returns nothing at all when disabled, even for the keyword", async () => {
+    // The kill switch has to win over everything, or it isn't one.
+    await setMode("disabled");
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    (payload.rate.destination as any).name = "Biggles McGoo";
+
+    const response = await post(`/carrier/rate/${callbackToken}`, payload);
+
+    expect(await response.json()).toEqual({ rates: [] });
+    expect(http.ratingCalls).toHaveLength(0);
+  });
+
+  it("records that it was disabled", async () => {
+    await setMode("disabled");
+    await post(
+      `/carrier/rate/${callbackToken}`,
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    const log = await waitForLog();
+    expect(log.error).toMatch(/rate mode is Disabled/);
+  });
+
+  it("returns nothing for an ordinary shopper, so the store's own rates show", async () => {
+    await enableTestMode();
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    (payload.rate.destination as any).name = "Jane Shopper";
+
+    const response = await post(`/carrier/rate/${callbackToken}`, payload);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ rates: [] });
+    // And it must not have spent a UPS call on a customer it is hiding from.
+    expect(http.ratingCalls).toHaveLength(0);
+  });
+
+  it("returns rates when the keyword is in the address", async () => {
+    await enableTestMode();
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    (payload.rate.destination as any).name = "Biggles McGoo";
+
+    const response = await post(`/carrier/rate/${callbackToken}`, payload);
+    const body = await response.json<{ rates: any[] }>();
+
+    expect(body.rates.length).toBeGreaterThan(0);
+    expect(http.ratingCalls).toHaveLength(1);
+  });
+
+  it("honours a custom keyword", async () => {
+    await enableTestMode("purple-badger");
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    (payload.rate.destination as any).company_name = "Purple-Badger LLC";
+
+    const body = await (await post(`/carrier/rate/${callbackToken}`, payload)).json<any>();
+    expect(body.rates.length).toBeGreaterThan(0);
+  });
+
+  it("records why a request was suppressed", async () => {
+    await enableTestMode();
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    (payload.rate.destination as any).name = "Jane Shopper";
+    await post(`/carrier/rate/${callbackToken}`, payload);
+
+    const log = await waitForLog();
+    expect(log.error).toMatch(/rate mode is Test/);
+  });
+
+  it("serves everyone in live mode", async () => {
+    await setMode("live");
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    (payload.rate.destination as any).name = "Jane Shopper";
+
+    const body = await (await post(`/carrier/rate/${callbackToken}`, payload)).json<any>();
+    expect(body.rates.length).toBeGreaterThan(0);
+  });
+});
+
 describe("POST /carrier/rate/:token — latency", () => {
   it("answers a large cart well inside Shopify's 10s budget", async () => {
     // Shopify allows 10s with no retries. This covers D1 reads, tag resolution,
@@ -477,6 +564,7 @@ describe("admin API", () => {
           { tag: "BigTree", quantity: 2, weightLb: 5 },
           { tag: "SmallTree", quantity: 1, weightLb: 3 },
         ],
+        origin: { city: "Portland", province: "OR", postal_code: "97201", country: "US" },
         destination: { city: "Austin", province: "TX", postal_code: "78701", country: "US" },
       },
       { Cookie: cookie },
@@ -490,6 +578,24 @@ describe("admin API", () => {
     ]);
     expect(body.rates.length).toBeGreaterThan(0);
     expect(body.upsRates.length).toBeGreaterThan(0);
+  });
+
+  it("explains a missing origin on test-rate rather than passing blanks to UPS", async () => {
+    // The Test Rate screen has no Shopify request to inherit an origin from, so
+    // a store with no origin override would otherwise get UPS error 111535.
+    const cookie = await login();
+    const response = await post(
+      "/api/admin/test-rate",
+      {
+        items: [{ tag: "BigTree", quantity: 1, weightLb: 5 }],
+        destination: { city: "Austin", province: "TX", postal_code: "78701", country: "US" },
+      },
+      { Cookie: cookie },
+    );
+
+    const body = await response.json<any>();
+    expect(body.error).toMatch(/Origin address is incomplete/);
+    expect(body.upsRates).toEqual([]);
   });
 
   it("lists rate log entries newest first", async () => {
@@ -536,8 +642,69 @@ describe("admin API", () => {
     const body = await response.json<any>();
     expect(body.carrierServiceId).toBe("gid://shopify/DeliveryCarrierService/9");
     expect(body.callbackUrl).toContain("/carrier/rate/");
-    // No delivery profile in this store, so it must hand back manual steps.
-    expect(body.manualSteps).toHaveLength(1);
+
+    // Default must not touch the shipping profile: registering is safe to run
+    // against a live store that is still using its previous rate app.
+    expect(body.profileAttached).toBe(false);
+    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfiles")).toBe(false);
+    expect(body.manualSteps[0]).toMatch(/NOT live at checkout/);
+  });
+
+  it("only attaches to the shipping profile when ?attach=true", async () => {
+    const cookie = await login();
+    http.graphql = {
+      CarrierServices: { carrierServices: { nodes: [] } },
+      CarrierServiceCreate: {
+        carrierServiceCreate: {
+          carrierService: { id: "gid://shopify/DeliveryCarrierService/9", active: true },
+          userErrors: [],
+        },
+      },
+      DeliveryProfiles: {
+        deliveryProfiles: {
+          nodes: [
+            {
+              id: "gid://shopify/DeliveryProfile/1",
+              default: true,
+              profileLocationGroups: [
+                {
+                  locationGroup: { id: "gid://shopify/DeliveryLocationGroup/1" },
+                  locationGroupZones: {
+                    nodes: [
+                      {
+                        zone: { id: "gid://shopify/DeliveryZone/1", name: "Domestic" },
+                        methodDefinitions: { nodes: [] },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      DeliveryProfileUpdate: {
+        deliveryProfileUpdate: { profile: { id: "gid://p/1" }, userErrors: [] },
+      },
+      WebhookSubscriptions: { webhookSubscriptions: { nodes: [] } },
+      WebhookSubscriptionCreate: {
+        webhookSubscriptionCreate: { webhookSubscription: { id: "gid://w" }, userErrors: [] },
+      },
+      AllProducts: {
+        products: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+      },
+    };
+
+    const response = await SELF.fetch(`${BASE}/api/admin/register?attach=true`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
+
+    const body = await response.json<any>();
+    expect(body.profileAttached).toBe(true);
+    expect(body.zonesAttached).toBe(1);
+    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfileUpdate")).toBe(true);
   });
 
   it("returns 500 with a readable message when registration fails", async () => {

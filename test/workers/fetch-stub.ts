@@ -29,6 +29,8 @@ export interface FetchStub {
   graphqlCalls: Array<{ operation: string; variables: any }>;
   oauth: { status: number; body: unknown };
   rating: { status: number; body: unknown };
+  /** Shopify client credentials grant response. */
+  shopifyToken: { status: number; body: unknown };
   /** Set to a number of ms to make the UPS rating call hang that long. */
   ratingDelayMs: number;
   /** operationName -> response `data`, or a thrown/error shape. */
@@ -47,6 +49,14 @@ export function installFetchStub(): FetchStub {
       body: { access_token: "test-token", expires_in: 14400, token_type: "Bearer" },
     },
     rating: { status: 200, body: upsRateResponse({ "03": 50 }) },
+    shopifyToken: {
+      status: 200,
+      body: {
+        access_token: "shpca_test_token",
+        scope: "write_shipping,read_products",
+        expires_in: 86399,
+      },
+    },
     ratingDelayMs: 0,
     graphql: {},
     graphqlStatus: {},
@@ -75,6 +85,10 @@ export function installFetchStub(): FetchStub {
 
     if (url.includes("/security/v1/oauth/token")) {
       return json(stub.oauth.status, stub.oauth.body);
+    }
+
+    if (url.includes("/admin/oauth/access_token")) {
+      return json(stub.shopifyToken.status, stub.shopifyToken.body);
     }
 
     if (url.includes("/api/rating/")) {

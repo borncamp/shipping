@@ -17,6 +17,8 @@ export interface RegisterResult {
   carrierServiceCreated: boolean;
   profileAttached: boolean;
   zonesAttached: number;
+  /** Names of the delivery profiles our rate was added to. */
+  profilesAttached: string[];
   webhooksCreated: string[];
   productsCached: number;
   manualSteps: string[];
@@ -25,11 +27,26 @@ export interface RegisterResult {
 
 const CARRIER_SERVICE_NAME = "UPS Calculated (Shipping Calc)";
 
+export interface RegisterOptions {
+  /**
+   * Attach the carrier service to the shipping profile, which makes our rates
+   * visible at checkout immediately, in every zone.
+   *
+   * Off by default on purpose. Everything else registration does is invisible to
+   * customers; this one step changes a live storefront. On a store that is still
+   * running its previous rate app, attaching adds a second set of options
+   * alongside the existing ones and customers pick whichever is cheaper. Opt in
+   * only when you are ready to cut over.
+   */
+  attachToProfile?: boolean;
+}
+
 export async function register(
   db: D1Database,
   client: AdminClient,
   shopDomain: string,
   workerOrigin: string,
+  options: RegisterOptions = {},
 ): Promise<RegisterResult> {
   const warnings: string[] = [];
   const manualSteps: string[] = [];
@@ -49,23 +66,37 @@ export async function register(
 
   // --- shipping profile -----------------------------------------------------
   // As of API 2026-10 creating a carrier service no longer adds it to the
-  // General profile. If this doesn't land, rates silently never appear at
-  // checkout, so verify and fall back to telling the merchant where to click.
+  // General profile, so nothing above this point is visible to customers.
+  // Attaching is the one destructive-ish step, hence opt-in.
   let profileAttached = false;
   let zonesAttached = 0;
-  try {
-    const attach = await attachToDeliveryProfile(client, carrierServiceId);
-    profileAttached = attach.attached;
-    zonesAttached = attach.zonesAttached;
-  } catch (error) {
-    warnings.push(`Could not attach to a shipping profile: ${(error as Error).message}`);
-  }
+  let profilesAttached: string[] = [];
 
-  if (!profileAttached) {
+  if (options.attachToProfile) {
+    try {
+      const attach = await attachToDeliveryProfile(client, carrierServiceId);
+      profileAttached = attach.attached;
+      zonesAttached = attach.zonesAttached;
+      profilesAttached = attach.profiles;
+    } catch (error) {
+      warnings.push(`Could not attach to a shipping profile: ${(error as Error).message}`);
+    }
+
+    if (!profileAttached) {
+      manualSteps.push(
+        "Add the carrier-calculated rate manually: Shopify admin > Settings > " +
+          "Shipping and delivery > (your profile) > Manage rates > Add rate > " +
+          `"Use carrier or app to calculate rates" > select "${CARRIER_SERVICE_NAME}".`,
+      );
+    }
+  } else {
     manualSteps.push(
-      "Add the carrier-calculated rate manually: Shopify admin > Settings > " +
-        "Shipping and delivery > (your profile) > Manage rates > Add rate > " +
-        `"Use carrier or app to calculate rates" > select "${CARRIER_SERVICE_NAME}".`,
+      "Rates are NOT live at checkout yet -- nothing customer-facing has changed. " +
+        "When you are ready to cut over, either run `./deploy.sh register --attach`, " +
+        "or add it to one zone by hand: Shopify admin > Settings > Shipping and " +
+        "delivery > (your profile) > Manage rates > Add rate > " +
+        `"Use carrier or app to calculate rates" > select "${CARRIER_SERVICE_NAME}". ` +
+        "Remove your old app's rate at the same time, or customers will see both.",
     );
   }
 
@@ -92,6 +123,7 @@ export async function register(
     carrierServiceCreated: created,
     profileAttached,
     zonesAttached,
+    profilesAttached,
     webhooksCreated,
     productsCached,
     manualSteps,
@@ -209,15 +241,39 @@ const DELIVERY_PROFILE_UPDATE = `
   }
 `;
 
+/**
+ * Attach to EVERY delivery profile, not just the default one.
+ *
+ * Stores routinely put products into custom profiles for different shipping
+ * behaviour. Shopify picks the profile from the products in the cart, so a
+ * carrier service attached only to the General profile is simply never asked
+ * for rates on those products — silently, with no error anywhere.
+ */
 async function attachToDeliveryProfile(
   client: AdminClient,
   carrierServiceId: string,
-): Promise<{ attached: boolean; zonesAttached: number }> {
+): Promise<{ attached: boolean; zonesAttached: number; profiles: string[] }> {
   const data = await client.request<any>(DELIVERY_PROFILES_QUERY);
   const profiles: any[] = data.deliveryProfiles?.nodes ?? [];
-  const profile = profiles.find((p) => p.default) ?? profiles[0];
-  if (!profile) return { attached: false, zonesAttached: 0 };
+  if (profiles.length === 0) return { attached: false, zonesAttached: 0, profiles: [] };
 
+  let totalZones = 0;
+  const touched: string[] = [];
+
+  for (const profile of profiles) {
+    const result = await attachToOneProfile(client, carrierServiceId, profile);
+    totalZones += result.zones;
+    if (result.zones > 0) touched.push(profile.name ?? profile.id);
+  }
+
+  return { attached: totalZones > 0, zonesAttached: totalZones, profiles: touched };
+}
+
+async function attachToOneProfile(
+  client: AdminClient,
+  carrierServiceId: string,
+  profile: any,
+): Promise<{ zones: number }> {
   const locationGroupsToUpdate: any[] = [];
   let alreadyAttached = 0;
   let toAttach = 0;
@@ -259,17 +315,18 @@ async function attachToDeliveryProfile(
     }
   }
 
-  if (toAttach === 0) {
-    return { attached: alreadyAttached > 0, zonesAttached: alreadyAttached };
-  }
+  if (toAttach === 0) return { zones: alreadyAttached };
 
   const result = await client.request<any>(DELIVERY_PROFILE_UPDATE, {
     id: profile.id,
     profile: { locationGroupsToUpdate },
   });
-  assertNoUserErrors("deliveryProfileUpdate", result.deliveryProfileUpdate?.userErrors);
+  assertNoUserErrors(
+    `deliveryProfileUpdate(${profile.name ?? profile.id})`,
+    result.deliveryProfileUpdate?.userErrors,
+  );
 
-  return { attached: true, zonesAttached: toAttach + alreadyAttached };
+  return { zones: toAttach + alreadyAttached };
 }
 
 // ---------------------------------------------------------------------------

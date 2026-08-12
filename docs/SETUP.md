@@ -54,24 +54,51 @@ year. A card on file is not required for the free plan.
 
 ---
 
-## 4. Create the Shopify custom app
+## 4. Create the Shopify app in the Dev Dashboard
 
-1. Shopify admin → **Settings → Apps and sales channels → Develop apps →
-   Create an app**.
-2. **Configure Admin API scopes** — enable exactly:
+> **This changed on 1 Jan 2026.** Legacy custom apps created from
+> *Settings → Apps and sales channels → Develop apps* can no longer be created,
+> and the "copy your Admin API access token" button is gone with them. Apps are
+> now created in the **Dev Dashboard** and must obtain a token through OAuth.
+>
+> For a single store you own, that means the **client credentials grant** — a
+> server-to-server exchange with no browser redirect. The app mints a fresh
+> 24-hour token as needed and caches it. Nothing for you to do beyond supplying
+> the client id and secret.
+
+1. Go to the **Dev Dashboard** and create an app **in the same organization as
+   your store**. Client credentials is rejected outright if the app and the store
+   belong to different organizations.
+
+2. **Scopes** — enable exactly:
    - `write_shipping` (register the carrier service)
    - `read_products` (read product tags)
-3. **Install app**.
-4. Copy two different values:
-   - **Admin API access token** (`shpat_…`) → `SHOPIFY_ADMIN_TOKEN`
-   - **API secret key** → `SHOPIFY_WEBHOOK_SECRET`
 
-> These are not the same value. The access token authenticates *our* calls to
-> Shopify; the secret key verifies *Shopify's* webhooks to us. Mixing them up
-> makes webhooks silently 401 and product tags go stale.
+3. **URLs** — this app is not embedded, so:
 
-The access token is shown **once**. If you lose it, uninstall and reinstall the
-app to get a new one.
+   | Field | Value |
+   |---|---|
+   | App URL | `https://<your-worker>.workers.dev/admin/` |
+   | Embed app in Shopify admin | **unchecked** |
+   | Preferences URL | leave blank |
+
+   The App URL is cosmetic here — client credentials never redirects, so it only
+   controls where clicking the app in your admin sends you. You won't know the
+   worker URL until step 6, so put anything valid now and come back and fix it.
+
+   **Leave the embed box unchecked.** The config UI is a standalone
+   password-protected page, not an App Bridge app. If it's embedded, Shopify
+   frames it and expects session tokens, and the page breaks.
+
+4. **Install the app on your store.** Client credentials only works for a store
+   the app is actually installed on.
+
+5. From the app's **client credentials** settings, copy:
+   - **Client ID** → `SHOPIFY_CLIENT_ID`
+   - **Client secret** → `SHOPIFY_CLIENT_SECRET`
+
+The client secret does double duty: it mints Admin API tokens *and* it's the key
+Shopify signs webhooks with, so the app uses it for both.
 
 ---
 
@@ -95,13 +122,24 @@ on disk.
 ## 6. Deploy
 
 ```bash
-./deploy.sh setup
+./deploy.sh status      # see what's done and what isn't
+./deploy.sh setup       # run this FIRST, before any other deploy command
 ```
 
-This creates the D1 database, writes its id into `wrangler.jsonc`, applies
-migrations, pushes all seven secrets, and deploys. It prints your worker URL.
+`setup` creates the D1 database, writes its id into `wrangler.jsonc`, applies
+migrations, pushes all seven secrets, and deploys. It prints your worker URL and
+caches it in `.worker-url` for later commands.
 
-Re-runs later are just `./deploy.sh`.
+**Run `setup` before anything else.** `./deploy.sh` on its own is the *routine*
+deploy and assumes the database already exists; it will stop and tell you to run
+setup if it doesn't. Re-runs after the first time are just `./deploy.sh`.
+
+`setup` is safe to re-run — if an earlier attempt created the database and then
+failed, it finds the existing one and carries on.
+
+Use `./deploy.sh status` any time you're unsure where things stand. It reports
+your Cloudflare login, whether the database exists, which secrets are missing,
+whether the worker is responding, and whether Shopify registration has happened.
 
 ---
 
@@ -114,14 +152,34 @@ Re-runs later are just `./deploy.sh`.
 Deploy has to happen first — this registers a live callback URL that Shopify
 probes immediately. The command is idempotent; re-run it any time.
 
-It does four things:
+**This does not change your checkout.** It does three things, all invisible to
+customers:
 
 1. Creates (or updates) the carrier service.
-2. **Attaches it to your shipping profile.**
-3. Subscribes the `products/*` and `app/uninstalled` webhooks.
-4. Backfills the product tag cache.
+2. Subscribes the `products/*` and `app/uninstalled` webhooks.
+3. Backfills the product tag cache.
 
-### If step 2 reports "NOT attached"
+Since API 2026-10, registering a carrier service does *not* add it to a shipping
+profile, so it is safe to run against a live store that is still using another
+rate app.
+
+### Going live
+
+Making rates appear at checkout is a separate, explicit step:
+
+```bash
+./deploy.sh register --attach
+```
+
+**Attaching adds your rates alongside existing ones, it does not replace them.**
+If ASR (or any other rate app) is still attached to the same profile, customers
+will see both sets and pick whichever is cheaper. Remove the old rate from the
+profile at the same time you attach — or attach by hand to one zone first to
+watch it behave before rolling it out.
+
+Do not attach until you have entered your real boxes and calibrated prices.
+
+### If `--attach` reports "NOT attached"
 
 As of Shopify API 2026-10, creating a carrier service no longer adds it to a
 shipping profile automatically, and the mutation for doing it programmatically
@@ -178,7 +236,8 @@ a smaller box rather than a second big one.
 
 ## 10. Calibrate the prices
 
-**Switch `upsEnv` to `production` on the Settings tab first.** The CIE test
+**Make sure the Settings tab shows UPS environment = Production** (it is the
+default; you only need to check if someone changed it). The CIE test
 environment returns synthetic rates, so calibrating against it is meaningless.
 
 Then, for each service you offer:
@@ -255,25 +314,77 @@ The plan gate from step 1.
 
 ### Webhooks return 401
 
-`SHOPIFY_WEBHOOK_SECRET` is the app's **API secret key**, not the Admin API
-access token. See step 4, then `./deploy.sh secrets`.
+`SHOPIFY_CLIENT_SECRET` must be the Dev Dashboard app's **client secret** —
+Shopify signs webhooks with it. Re-copy it from step 4, then
+`./deploy.sh secrets`.
+
+### `Shopify client credentials grant failed (401)`
+
+In order of likelihood:
+
+1. **The app and the store are in different Shopify organizations.** Client
+   credentials only works within one organization; there is no workaround short
+   of recreating the app in the right one.
+2. The app isn't installed on the store.
+3. `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` are wrong or swapped. Re-copy
+   both and run `./deploy.sh secrets`.
+
+### The app UI shows a blank frame inside Shopify admin
+
+"Embed app in Shopify admin" is checked in the Dev Dashboard. Uncheck it — the
+config UI is a standalone page, reached at
+`https://<your-worker>.workers.dev/admin/`, not an embedded App Bridge app.
 
 ### Everything returns the flat fallback price
 
 UPS is failing. The Logs tab shows the exact UPS error. Common causes: wrong
-client id/secret, the Rating API not added to the UPS app, or `upsEnv` pointing
-at production with CIE-only credentials.
+client id/secret, or the Rating API not added to the UPS app.
+
+### `UPS rating failed (401): 250002: Invalid Authentication Information`
+
+Misleading message. It is almost never your client id and secret — if those were
+wrong you would get `UPS OAuth failed`, not `UPS rating failed`. Getting this far
+means UPS **issued a token and then refused to rate with it**, which is an
+entitlement problem.
+
+1. **The Rating API is not added to your app.** OAuth and Rating are separate
+   products. Go to <https://developer.ups.com/apps>, open your app, and add
+   **Rating** (keep **Authorization (OAuth)** too). If the product list looks
+   incomplete, save, refresh the page, and add again — the list is known to
+   populate late. **Then wait several minutes**; newly added products do not take
+   effect immediately.
+2. **You are on CIE with production credentials.** CIE needs CIE-specific
+   credentials. Production is the default; only relevant if someone changed it.
+
+Do not use CIE unless UPS has issued you CIE-specific credentials — it returns
+fabricated rates, which is worse than an error because nothing looks broken.
 
 ---
 
 # Operations
 
 ```bash
+./deploy.sh status      # what's done, what isn't
 ./deploy.sh             # deploy code changes
 ./deploy.sh secrets     # after rotating a key
 ./deploy.sh logs        # live tail of production logs
 ./deploy.sh dev         # run locally against a local D1
 ```
+
+### `Invalid property: databaseId => Invalid uuid [code: 7400]`
+
+You ran a deploy command before `./deploy.sh setup`, so `wrangler.jsonc` still had
+the placeholder instead of a real database id. The script now catches this and
+tells you to run setup. If you see the raw Cloudflare error, you are on an old
+copy of `deploy.sh`.
+
+### Toolchain versions
+
+`wrangler` and `@cloudflare/vitest-pool-workers` are pinned to exact versions that
+are known to work together (4.72.0 and 0.12.21). Do **not** run
+`npm install wrangler@4` — it resolves to a newer wrangler that requires
+`@cloudflare/workers-types` v5, which conflicts with the test pool and fails with
+`ERESOLVE`. Upgrading means moving both pins together and re-running `npm test`.
 
 **Cost:** $0/month at this volume. Cloudflare's free tier covers 100k requests a
 day and 5GB of D1 storage; a seasonal ~1,000 calls a year is nowhere near it.

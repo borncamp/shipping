@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { adminApi } from "./admin/api.js";
 import { quoteShipment } from "./carrier/quote.js";
+import { testKeywordMatches } from "./carrier/test-mode.js";
 import { getBoxes, getServices, getSettings, getShopByToken } from "./config/repo.js";
 import type { Env } from "./env.js";
-import { createAdminClient } from "./shopify/admin.js";
+import { adminClientFor } from "./shopify/auth.js";
 import { deleteTags, writeTags } from "./shopify/tags.js";
 import type { CarrierRateRequest, CarrierRateResponse } from "./shopify/types.js";
 import { verifyWebhookHmac } from "./shopify/webhooks.js";
@@ -39,6 +40,29 @@ app.post("/carrier/rate/:token", async (c) => {
       getSettings(c.env.DB, shop.id),
     ]);
 
+    // Decide whether this shopper may see our rates at all, before doing any
+    // packing or UPS work. An empty rate list is indistinguishable from having
+    // no rate configured, so Shopify simply falls back to the store's own
+    // options and the shopper notices nothing.
+    const suppressed = suppressionReason(settings, payload);
+    if (suppressed) {
+      c.executionCtx.waitUntil(
+        c.env.DB.prepare(
+          `INSERT INTO rate_log (shop_id, request_json, duration_ms, error)
+           VALUES (?, ?, ?, ?)`,
+        )
+          .bind(
+            shop.id,
+            JSON.stringify(payload.rate).slice(0, 20_000),
+            Date.now() - startedAt,
+            suppressed,
+          )
+          .run()
+          .catch(() => undefined),
+      );
+      return c.json({ rates: [] } satisfies CarrierRateResponse);
+    }
+
     const result = await quoteShipment(
       {
         db: c.env.DB,
@@ -46,12 +70,17 @@ app.post("/carrier/rate/:token", async (c) => {
         settings,
         boxes,
         services,
-        adminClient: createAdminClient(
+        // Only needed on a tag cache miss, and the token is itself cached, so
+        // this is normally free. A failure here is non-fatal: quoteShipment
+        // degrades to the unmatched-tag path rather than dropping the request.
+        adminClient: await adminClientFor(
+          c.env.DB,
           shop.shopDomain,
-          c.env.SHOPIFY_ADMIN_TOKEN,
+          c.env.SHOPIFY_CLIENT_ID,
+          c.env.SHOPIFY_CLIENT_SECRET,
           shop.apiVersion,
           3000,
-        ),
+        ).catch(() => null),
         upsClientId: c.env.UPS_CLIENT_ID,
         upsClientSecret: c.env.UPS_CLIENT_SECRET,
       },
@@ -84,6 +113,23 @@ app.post("/carrier/rate/:token", async (c) => {
     return c.json({ rates: [] } satisfies CarrierRateResponse);
   }
 });
+
+/** Null when the shopper should get rates, otherwise why they were withheld. */
+function suppressionReason(
+  settings: { rateMode: string; testModeKeyword: string },
+  payload: CarrierRateRequest,
+): string | null {
+  if (settings.rateMode === "disabled") {
+    return "Suppressed: rate mode is Disabled";
+  }
+  if (
+    settings.rateMode === "test" &&
+    !testKeywordMatches(payload.rate.destination, settings.testModeKeyword)
+  ) {
+    return `Suppressed: rate mode is Test and "${settings.testModeKeyword}" was not in the address`;
+  }
+  return null;
+}
 
 async function logRate(
   db: D1Database,
@@ -131,7 +177,8 @@ app.post("/webhooks/shopify", async (c) => {
   // HMAC must be computed over the RAW body, not a re-serialised parse.
   const raw = await c.req.text();
   const valid = await verifyWebhookHmac(
-    c.env.SHOPIFY_WEBHOOK_SECRET,
+    // Shopify signs webhooks with the app's client secret.
+    c.env.SHOPIFY_CLIENT_SECRET,
     raw,
     c.req.header("X-Shopify-Hmac-Sha256") ?? null,
   );

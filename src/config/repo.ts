@@ -26,6 +26,23 @@ export interface Settings {
   fallbackMode: "flat_per_box" | "none";
   fallbackCentsPerBox: number;
   unmatchedTagBehavior: "own_box" | "ignore" | "error";
+  /**
+   * Who sees our rates at checkout.
+   *
+   * `disabled` is the kill switch — it returns nothing so Shopify falls back to
+   * the store's own rates. `test` returns rates only when `testModeKeyword`
+   * appears in the destination address.
+   */
+  rateMode: RateMode;
+  testModeKeyword: string;
+}
+
+export type RateMode = "disabled" | "test" | "live";
+
+export const RATE_MODES: RateMode[] = ["disabled", "test", "live"];
+
+export function parseRateMode(value: unknown): RateMode {
+  return RATE_MODES.includes(value as RateMode) ? (value as RateMode) : "live";
 }
 
 export interface ServiceConfig {
@@ -108,6 +125,8 @@ export async function getSettings(db: D1Database, shopId: number): Promise<Setti
         : row?.unmatched_tag_behavior === "error"
           ? "error"
           : "own_box",
+    rateMode: parseRateMode(row?.rate_mode),
+    testModeKeyword: row?.test_mode_keyword ?? "Biggles McGoo",
   };
 }
 

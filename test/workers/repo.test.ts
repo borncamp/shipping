@@ -22,7 +22,7 @@ describe("ensureShop", () => {
 
     expect(await getBoxes(env.DB, shopId)).toHaveLength(2);
     expect(await getServices(env.DB, shopId)).toHaveLength(4);
-    expect((await getSettings(env.DB, shopId)).upsEnv).toBe("cie");
+    expect((await getSettings(env.DB, shopId)).upsEnv).toBe("production");
   });
 
   it("is idempotent and keeps the same token", async () => {
@@ -128,7 +128,9 @@ describe("getSettings", () => {
     expect(settings).toMatchObject({
       residentialDefault: true,
       customerClassification: "01",
-      upsEnv: "cie",
+      // Production, not CIE: CIE returns synthetic rates, so it must never be
+      // what a store gets by accident.
+      upsEnv: "production",
       handlingFeeCents: 0,
       fallbackMode: "flat_per_box",
       fallbackCentsPerBox: 2500,
@@ -168,7 +170,7 @@ describe("getSettings", () => {
 
   it("returns defaults rather than throwing for a shop with no settings row", async () => {
     const settings = await getSettings(env.DB, 9999);
-    expect(settings.upsEnv).toBe("cie");
+    expect(settings.upsEnv).toBe("production");
     expect(settings.fallbackMode).toBe("flat_per_box");
   });
 });

@@ -221,6 +221,58 @@ describe("quoteShipment: UPS failures", () => {
   });
 });
 
+describe("quoteShipment: environment mismatch", () => {
+  const authError = {
+    response: { errors: [{ code: "250002", message: "Invalid Authentication Information." }] },
+  };
+
+  it("names the entitlement problem, not the credentials", async () => {
+    // OAuth succeeding and Rating rejecting means the app lacks the Rating
+    // product. UPS's own message says only "Invalid Authentication Information",
+    // which sends people off checking their client id and secret for hours.
+    http.rating = { status: 401, body: authError };
+
+    const result = await quoteShipment(
+      await deps(), // production by default
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(result.error).toContain("250002");
+    expect(result.error).toMatch(/Rating API is added to your app/);
+    // Not an environment problem when already on production.
+    expect(result.error).not.toMatch(/switching the UPS environment/);
+  });
+
+  it("adds the environment caveat when on CIE", async () => {
+    http.rating = { status: 401, body: authError };
+    const settings = await getSettings(env.DB, shopId);
+
+    const result = await quoteShipment(
+      await deps({ settings: { ...settings, upsEnv: "cie" } }),
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(result.error).toMatch(/Rating API is added to your app/);
+    expect(result.error).toMatch(/switching the UPS environment/);
+  });
+
+  it("does not add the hint to unrelated CIE failures", async () => {
+    http.rating = {
+      status: 400,
+      body: { response: { errors: [{ code: "111100", message: "Invalid postal code" }] } },
+    };
+    const settings = await getSettings(env.DB, shopId);
+
+    const result = await quoteShipment(
+      await deps({ settings: { ...settings, upsEnv: "cie" } }),
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(result.error).toContain("Invalid postal code");
+    expect(result.error).not.toMatch(/Switch the UPS environment/);
+  });
+});
+
 describe("quoteShipment: timeouts", () => {
   it("aborts a slow UPS call and falls back rather than blowing Shopify's budget", async () => {
     // Shopify allows 10s total with no retries, so a hung UPS call must be cut
@@ -397,6 +449,77 @@ describe("quoteShipment: unmatched items", () => {
   });
 });
 
+describe("quoteShipment: incomplete addresses", () => {
+  it("refuses a blank origin instead of letting UPS reject it", async () => {
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    Object.assign(payload.rate.origin, { city: "", postal_code: "", province: "" });
+
+    const result = await quoteShipment(await deps(), payload);
+
+    expect(http.ratingCalls).toHaveLength(0); // no wasted round trip
+    expect(result.error).toMatch(/Origin address is incomplete/);
+    expect(result.error).toMatch(/missing postal code, city, state/);
+    expect(result.error).toMatch(/Origin override/); // says where to fix it
+    expect(result.fallbackUsed).toBe(true); // checkout still gets a number
+  });
+
+  it("refuses a blank destination", async () => {
+    const payload = carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]);
+    Object.assign(payload.rate.destination, { city: "", postal_code: "" });
+
+    const result = await quoteShipment(await deps(), payload);
+
+    expect(http.ratingCalls).toHaveLength(0);
+    expect(result.error).toMatch(/Destination address is incomplete/);
+  });
+
+  it("does not let a blank origin override clobber Shopify's origin", async () => {
+    // The regression that matters: a merchant who types in an origin field and
+    // clears it again stores "" there. With `??` that empty string would win
+    // over the real origin Shopify sends and break every checkout quote.
+    const settings = await getSettings(env.DB, shopId);
+    const result = await quoteShipment(
+      await deps({
+        settings: {
+          ...settings,
+          origin: { address1: "", city: "", province: "", postalCode: "", country: "" },
+        },
+      }),
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(result.error).toBeUndefined();
+    const address = http.ratingCalls[0]!.body.RateRequest.Shipment.ShipFrom.Address;
+    expect(address.City).toBe("Portland");
+    expect(address.PostalCode).toBe("97201");
+    expect(address.StateProvinceCode).toBe("OR");
+  });
+
+  it("lets a partial override fill only the fields it sets", async () => {
+    const settings = await getSettings(env.DB, shopId);
+    await quoteShipment(
+      await deps({ settings: { ...settings, origin: { city: "Salem", postalCode: "" } } }),
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    const address = http.ratingCalls[0]!.body.RateRequest.Shipment.ShipFrom.Address;
+    expect(address.City).toBe("Salem"); // override wins
+    expect(address.PostalCode).toBe("97201"); // blank override falls through
+  });
+
+  it("trims whitespace-only values", async () => {
+    const settings = await getSettings(env.DB, shopId);
+    await quoteShipment(
+      await deps({ settings: { ...settings, origin: { city: "   " } } }),
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(
+      http.ratingCalls[0]!.body.RateRequest.Shipment.ShipFrom.Address.City,
+    ).toBe("Portland");
+  });
+});
+
 describe("quoteShipment: address handling", () => {
   it("marks residential destinations and drops the flag for companies", async () => {
     await quoteShipment(
@@ -442,13 +565,22 @@ describe("quoteShipment: address handling", () => {
     expect(http.ratingCalls[0]!.body.RateRequest.CustomerClassification.Code).toBe("04");
   });
 
-  it("targets the production host when configured", async () => {
-    const settings = await getSettings(env.DB, shopId);
+  it("targets the production host by default", async () => {
     await quoteShipment(
-      await deps({ settings: { ...settings, upsEnv: "production" } }),
+      await deps(),
       carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
     );
 
     expect(http.ratingCalls[0]!.url).toContain("onlinetools.ups.com");
+  });
+
+  it("targets the CIE host only when explicitly configured", async () => {
+    const settings = await getSettings(env.DB, shopId);
+    await quoteShipment(
+      await deps({ settings: { ...settings, upsEnv: "cie" } }),
+      carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
+    );
+
+    expect(http.ratingCalls[0]!.url).toContain("wwwcie.ups.com");
   });
 });

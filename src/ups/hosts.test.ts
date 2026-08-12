@@ -3,8 +3,8 @@ import { parseUpsEnv, RATING_VERSION, upsHost } from "./hosts.js";
 
 /**
  * Getting this wrong is silent and expensive: CIE returns synthetic rates, so a
- * production store accidentally pointed at it would quote made-up prices at
- * checkout with no error anywhere.
+ * store accidentally pointed at it quotes made-up prices at checkout with no
+ * error anywhere.
  */
 describe("upsHost", () => {
   it("maps each environment to the right host", () => {
@@ -14,15 +14,17 @@ describe("upsHost", () => {
 });
 
 describe("parseUpsEnv", () => {
-  it("only ever returns production for the exact string", () => {
-    expect(parseUpsEnv("production")).toBe("production");
+  it("only ever returns cie for the exact string", () => {
+    expect(parseUpsEnv("cie")).toBe("cie");
   });
 
-  it("defaults to the test environment for anything else", () => {
-    // Fail safe: an unrecognised value must not send real customers real rates
-    // from a half-configured store.
-    for (const value of ["cie", "prod", "PRODUCTION", "", null, undefined, "live"]) {
-      expect(parseUpsEnv(value as string | null | undefined)).toBe("cie");
+  it("defaults to production for anything else", () => {
+    // The fail-safe runs this direction on purpose. Production Rating is a
+    // read-only quote that buys nothing, so there is nothing to protect against;
+    // CIE returns fabricated prices, so falling back to it is the dangerous
+    // outcome.
+    for (const value of ["production", "prod", "CIE", "", null, undefined, "test"]) {
+      expect(parseUpsEnv(value as string | null | undefined)).toBe("production");
     }
   });
 });

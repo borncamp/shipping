@@ -108,12 +108,54 @@
 
 <script>
 const TABS = ["Boxes", "Services", "Settings", "Test Rate", "Logs"];
+
+// A spread of cities for calibration, used as one-click presets for both ends of
+// the shipment. The postal code is what actually drives the UPS zone; the street
+// addresses are plausible residential ones so nothing reads as a commercial
+// delivery.
+const CITIES = [
+  { name: "Los Angeles", address1: "1234 S Figueroa St", city: "Los Angeles", province: "CA", postal_code: "90015" },
+  { name: "Phoenix",     address1: "2200 N Central Ave", city: "Phoenix",     province: "AZ", postal_code: "85004" },
+  { name: "Cheyenne",    address1: "1200 Central Ave",   city: "Cheyenne",    province: "WY", postal_code: "82001" },
+  { name: "Detroit",     address1: "1500 Woodward Ave",  city: "Detroit",     province: "MI", postal_code: "48226" },
+  { name: "Buffalo",     address1: "500 Elmwood Ave",    city: "Buffalo",     province: "NY", postal_code: "14222" },
+  { name: "Boston",      address1: "100 Beacon St",      city: "Boston",      province: "MA", postal_code: "02116" },
+];
+
+/** Where the shop ships from, used to seed the Test Rate origin. */
+const DEFAULT_ORIGIN_CITY = "Buffalo";
+
+function cityPreset(name) {
+  const city = CITIES.find((c) => c.name === name);
+  return {
+    address1: city.address1,
+    city: city.city,
+    province: city.province,
+    postal_code: city.postal_code,
+    country: "US",
+  };
+}
+
+/** A row of city buttons that fill `target`, highlighting the current one. */
+function cityPresetRow(target, onPick) {
+  const row = el("div", { className: "row", style: "margin-bottom:10px" });
+  for (const city of CITIES) {
+    const active = target.postal_code === city.postal_code;
+    row.append(el("button", {
+      className: active ? "act tiny primary" : "act tiny",
+      onclick: () => { onPick(city); render(); },
+    }, `${city.name}, ${city.province}`));
+  }
+  return row;
+}
 let tab = "Boxes";
 let config = null;
 let logs = [];
 let testResult = null;
 let testForm = {
   items: [{ tag: "", quantity: 1, weightLb: 5 }],
+  origin: {},
+  originPrimed: false,
   destination: { address1: "", city: "", province: "", postal_code: "", country: "US", company_name: "" },
 };
 
@@ -453,7 +495,9 @@ function renderSettings() {
 
   const card2 = el("div", { className: "card" });
   card2.append(el("div", { className: "row" },
-    field("UPS environment", select(s.upsEnv, [["cie", "CIE (test)"], ["production", "Production"]],
+    field("UPS environment", select(s.upsEnv,
+      [["production", "Production (real rates)"],
+       ["cie", "CIE — test only, returns FAKE rates"]],
       (v) => { s.upsEnv = v; })),
     field("Rate type", select(s.customerClassification,
       [["01", "01 — Daily rates"], ["04", "04 — Retail rates"], ["00", "00 — Account rates"]],
@@ -485,6 +529,40 @@ function renderSettings() {
       (v) => { s.unmatchedTagBehavior = v; })),
   ));
   section.append(card3);
+
+  const card4 = el("div", { className: "card" });
+  card4.append(el("div", { className: "row" },
+    field("Rate visibility", select(s.rateMode,
+      [["disabled", "Disabled — return nothing (kill switch)"],
+       ["test", "Test — only when the keyword is in the address"],
+       ["live", "Live — all customers"]],
+      (v) => { s.rateMode = v; render(); })),
+    s.rateMode === "test" ? field("Keyword", el("input", {
+      value: s.testModeKeyword ?? "", style: "width:220px",
+      oninput: (e) => { s.testModeKeyword = e.target.value; },
+    })) : null,
+  ));
+
+  const modeHint = {
+    disabled:
+      "This app returns no rates at all. Shopify falls back to your store's own " +
+      "shipping rates. Use this to switch the app off instantly if something " +
+      "looks wrong — no redeploy needed.",
+    test:
+      "Rates are returned only when the keyword appears in the destination name, " +
+      "company, or street address. Real customers see only your existing shipping " +
+      "options, so the carrier service can be attached to a live shipping profile " +
+      "while you test checkout for real.",
+    live:
+      "Rates are returned to all customers. If another shipping app is still " +
+      "attached to the same profile, shoppers will see both sets and pick the " +
+      "cheaper one — remove the old rate.",
+  }[s.rateMode] || "";
+  card4.append(el("p", { className: "hint" }, modeHint));
+  card4.append(el("p", { className: "hint" },
+    "Shopify caches rates for 15 minutes per address, so change something else in " +
+    "the address too if a stale result looks wrong."));
+  section.append(card4);
 
   const msg = el("span", { id: "setMsg" });
   section.append(el("div", { className: "bar" },
@@ -566,12 +644,50 @@ function renderTest() {
   }, "Add line"));
   section.append(card);
 
+  // Prefill the origin from Settings the first time this screen is opened. At a
+  // real checkout Shopify supplies the origin, so it is only needed here.
+  if (!testForm.originPrimed) {
+    const o = config.settings.origin || {};
+    // Prefer the configured origin; otherwise fall back to where we ship from.
+    testForm.origin = (o.city || o.postalCode)
+      ? {
+          address1: o.address1 ?? "", city: o.city ?? "", province: o.province ?? "",
+          postal_code: o.postalCode ?? "", country: o.country ?? "US",
+        }
+      : cityPreset(DEFAULT_ORIGIN_CITY);
+    testForm.originPrimed = true;
+  }
+
+  const orig = testForm.origin;
+  const origField = (key, label) => el("div", {}, el("label", {}, label), el("input", {
+    value: orig[key] ?? "", oninput: (e) => { orig[key] = e.target.value; },
+  }));
+  const card0 = el("div", { className: "card" });
+  card0.append(el("label", {}, "Ship from"));
+  card0.append(cityPresetRow(orig, (city) => {
+    Object.assign(testForm.origin, cityPreset(city.name));
+  }));
+  card0.append(el("div", { className: "row" },
+    origField("address1", "Address"), origField("city", "City"),
+    origField("province", "State"), origField("postal_code", "ZIP"),
+    origField("country", "Country"),
+  ));
+  card0.append(el("p", { className: "hint" },
+    "Only used on this screen. At checkout Shopify supplies the origin, unless " +
+    "you set an override on the Settings tab."));
+  section.append(card0);
+
   const dest = testForm.destination;
   const destField = (key, label) => el("div", {}, el("label", {}, label), el("input", {
     value: dest[key] ?? "", oninput: (e) => { dest[key] = e.target.value; },
   }));
   const card2 = el("div", { className: "card" });
   card2.append(el("label", {}, "Destination"));
+
+  card2.append(cityPresetRow(dest, (city) => {
+    Object.assign(testForm.destination, cityPreset(city.name), { company_name: "" });
+  }));
+
   card2.append(el("div", { className: "row" },
     destField("address1", "Address"), destField("city", "City"),
     destField("province", "State"), destField("postal_code", "ZIP"),

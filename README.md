@@ -57,14 +57,16 @@ The short version:
 1. **UPS** — create a free app at <https://developer.ups.com/apps> with the
    **Rating** API added. No UPS account number is needed for published rates.
 2. **Cloudflare** — `npx wrangler login` (free tier is fine).
-3. **Shopify** — create a custom app with scopes `write_shipping` and
-   `read_products`. Install it, then copy **both** the Admin API access token and
-   the API secret key — they are different values and both are needed.
+3. **Shopify** — create an app in the **Dev Dashboard**, in the same organization
+   as your store, with scopes `write_shipping` and `read_products`. Leave
+   "Embed app in Shopify admin" **unchecked**. Install it, then copy the client
+   id and client secret.
 4. Copy `.env.example` to `.env` and fill it in.
 
 ```bash
-./deploy.sh setup       # create D1, migrate, push secrets, deploy
+./deploy.sh setup       # run FIRST: create D1, migrate, push secrets, deploy
 ./deploy.sh register    # register the carrier service + webhooks with Shopify
+./deploy.sh status      # what's done, what isn't
 ```
 
 Then open `https://<your-worker>.workers.dev/admin/` and configure your boxes.
@@ -81,6 +83,7 @@ check this first if nothing shows up.
 ## Commands
 
 ```bash
+./deploy.sh status      # what's done, what isn't
 ./deploy.sh             # routine deploy (migrations + worker)
 ./deploy.sh secrets     # re-push secrets after rotating a key
 ./deploy.sh migrate     # apply pending migrations
@@ -117,4 +120,8 @@ public/         the admin UI, a single self-contained HTML file
 - Tags come from a local cache kept fresh by `products/*` webhooks, with a live
   Admin API lookup on cache miss.
 - Everything in D1 is keyed by shop, so supporting more than one store later means
-  adding OAuth and session storage — not a data migration.
+  adding the authorization code grant in `src/shopify/auth.ts` plus session
+  storage — not a data migration.
+- Admin API tokens come from the **client credentials grant** and last 24 hours;
+  the app mints and caches them itself. Legacy custom apps with a permanent
+  `shpat_` token were discontinued on 1 Jan 2026.

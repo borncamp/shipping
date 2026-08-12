@@ -1,22 +1,33 @@
 import { env } from "cloudflare:test";
-import schema from "../../migrations/0001_init.sql?raw";
 
 /**
- * Apply the real migration to the test database. Using the actual migration file
- * rather than a hand-maintained fixture means schema drift breaks tests instead
- * of hiding.
+ * Every migration, in filename order. Globbed rather than listed so a new
+ * migration is picked up automatically — an explicit list silently rots the
+ * moment someone forgets to add to it, and the whole point of running the real
+ * migrations is that schema drift breaks tests instead of hiding.
  */
-export async function applySchema(): Promise<void> {
-  const statements = schema
-    .split("\n")
-    .map((line) => line.replace(/--.*$/, ""))
-    .join("\n")
-    .split(";")
-    .map((s) => s.trim())
-    .filter(Boolean);
+const MIGRATIONS = Object.entries(
+  import.meta.glob("../../migrations/*.sql", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  }) as Record<string, string>,
+).sort(([a], [b]) => a.localeCompare(b));
 
-  for (const statement of statements) {
-    await env.DB.prepare(statement).run();
+/** Apply the real migrations to the test database, in order. */
+export async function applySchema(): Promise<void> {
+  for (const [, sql] of MIGRATIONS) {
+    const statements = sql
+      .split("\n")
+      .map((line) => line.replace(/--.*$/, ""))
+      .join("\n")
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const statement of statements) {
+      await env.DB.prepare(statement).run();
+    }
   }
 }
 

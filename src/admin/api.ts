@@ -1,9 +1,15 @@
 import { Hono } from "hono";
 import { quoteShipment } from "../carrier/quote.js";
-import { getBoxes, getServices, getSettings, getShopByDomain } from "../config/repo.js";
+import {
+  getBoxes,
+  getServices,
+  getSettings,
+  getShopByDomain,
+  parseRateMode,
+} from "../config/repo.js";
 import { ensureShop } from "../config/seed.js";
 import type { Env } from "../env.js";
-import { createAdminClient } from "../shopify/admin.js";
+import { adminClientFor } from "../shopify/auth.js";
 import { register } from "../shopify/register.js";
 import type { CarrierRateRequest } from "../shopify/types.js";
 import { UPS_SERVICE_NAMES } from "../ups/services.js";
@@ -215,7 +221,8 @@ adminApi.put("/settings", async (c) => {
     `UPDATE settings SET
        origin_json = ?, residential_default = ?, customer_classification = ?,
        ups_env = ?, handling_fee_cents = ?, fallback_mode = ?,
-       fallback_cents_per_box = ?, unmatched_tag_behavior = ?
+       fallback_cents_per_box = ?, unmatched_tag_behavior = ?,
+       rate_mode = ?, test_mode_keyword = ?
      WHERE shop_id = ?`,
   )
     .bind(
@@ -231,6 +238,10 @@ adminApi.put("/settings", async (c) => {
       ["own_box", "ignore", "error"].includes(body.unmatchedTagBehavior)
         ? body.unmatchedTagBehavior
         : "own_box",
+      parseRateMode(body.rateMode),
+      // An empty keyword would match nothing and silently hide every rate, so
+      // fall back to the default rather than storing a blank.
+      String(body.testModeKeyword ?? "").trim() || "Biggles McGoo",
       shopId,
     )
     .run();
@@ -372,19 +383,28 @@ adminApi.get("/logs", async (c) => {
 // --- registration -----------------------------------------------------------
 
 adminApi.post("/register", async (c) => {
-  const client = createAdminClient(
-    c.env.SHOPIFY_SHOP_DOMAIN,
-    c.env.SHOPIFY_ADMIN_TOKEN,
-    "2026-10",
-    20_000,
-  );
-
   try {
+    // Token errors surface here rather than as a mysterious 401 later, so a
+    // misconfigured client id/secret is obvious at install time.
+    const client = await adminClientFor(
+      c.env.DB,
+      c.env.SHOPIFY_SHOP_DOMAIN,
+      c.env.SHOPIFY_CLIENT_ID,
+      c.env.SHOPIFY_CLIENT_SECRET,
+      "2026-10",
+      20_000,
+    );
+
+    // Attaching is what makes rates appear at checkout, so it must be asked for
+    // explicitly rather than being a side effect of registering.
+    const attachToProfile = c.req.query("attach") === "true";
+
     const result = await register(
       c.env.DB,
       client,
       c.env.SHOPIFY_SHOP_DOMAIN,
       new URL(c.req.url).origin,
+      { attachToProfile },
     );
     return c.json(result);
   } catch (error) {

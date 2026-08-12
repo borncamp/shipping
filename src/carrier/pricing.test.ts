@@ -12,6 +12,8 @@ const SETTINGS: Settings = {
   fallbackMode: "flat_per_box",
   fallbackCentsPerBox: 2500,
   unmatchedTagBehavior: "own_box",
+  rateMode: "live" as const,
+  testModeKeyword: "Biggles McGoo",
 };
 
 const UPS_RATES: UpsRate[] = [

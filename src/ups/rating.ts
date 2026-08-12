@@ -145,8 +145,9 @@ export async function fetchUpsRates(
 
     const text = await response.text();
     if (!response.ok) {
+      const detail = extractUpsError(text);
       throw new UpsError(
-        `UPS rating failed (${response.status}): ${extractUpsError(text)}`,
+        `UPS rating failed (${response.status}): ${detail}${envHint(env, response.status, detail)}`,
         response.status,
       );
     }
@@ -160,6 +161,30 @@ export async function fetchUpsRates(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Authenticating successfully and then being rejected by Rating is an
+ * entitlement problem, not a credentials problem: OAuth and Rating are separate
+ * products on a UPS app, so a token can be perfectly valid and still carry no
+ * permission to rate. UPS reports this as a bare "250002 Invalid Authentication
+ * Information", which points at neither.
+ */
+function envHint(env: UpsEnv, status: number, detail: string): string {
+  if (status !== 401 && status !== 403 && !detail.includes("250002")) return "";
+
+  let hint =
+    " — the token was accepted but is not authorized to rate. Check that the" +
+    " Rating API is added to your app at developer.ups.com/apps; newly added" +
+    " products take several minutes to take effect.";
+
+  if (env === "cie") {
+    hint +=
+      " CIE also needs CIE-specific credentials — a standard developer.ups.com" +
+      " app is production-only, so try switching the UPS environment to" +
+      " Production in Settings.";
+  }
+  return hint;
 }
 
 function extractUpsError(body: string): string {

@@ -173,9 +173,13 @@ export async function quoteShipment(
   const destination = toUpsAddress(payload.rate.destination, settings.residentialDefault);
 
   let upsRates: UpsRate[] = [];
-  let error: string | undefined;
+  // Catch a blank address before spending a UPS round trip on it. UPS answers
+  // with "111535: Invalid Origin Postal Code and City", which does not say where
+  // the address was supposed to come from.
+  let error: string | undefined =
+    addressProblem(origin, "Origin") ?? addressProblem(destination, "Destination");
 
-  try {
+  if (!error) try {
     const token = await getUpsToken(
       deps.db,
       settings.upsEnv,
@@ -300,20 +304,51 @@ function buildFallbackRates(
   ];
 }
 
+/**
+ * First non-blank value.
+ *
+ * Deliberately not `??`: an empty string is not nullish, so `??` would let a
+ * blank override field win over the real address Shopify sent. A merchant who
+ * opened Settings, typed in an origin field and cleared it again would poison
+ * every checkout quote with an empty origin.
+ */
+function pick(...values: Array<string | null | undefined>): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return "";
+}
+
 function mergeOrigin(origin: CarrierAddress, settings: Settings): UpsAddress {
   const override = settings.origin;
   return {
-    name: override.name ?? origin.name ?? "Shipper",
+    name: pick(override.name, origin.name, "Shipper"),
     addressLines: [
-      override.address1 ?? origin.address1 ?? "",
-      override.address2 ?? origin.address2 ?? "",
+      pick(override.address1, origin.address1),
+      pick(override.address2, origin.address2),
     ].filter(Boolean),
-    city: override.city ?? origin.city ?? "",
-    stateProvinceCode: override.province ?? origin.province ?? "",
-    postalCode: override.postalCode ?? origin.postal_code ?? "",
-    countryCode: override.country ?? origin.country ?? "US",
+    city: pick(override.city, origin.city),
+    stateProvinceCode: pick(override.province, origin.province),
+    postalCode: pick(override.postalCode, origin.postal_code),
+    countryCode: pick(override.country, origin.country, "US"),
     residential: false,
   };
+}
+
+/** Null when the address is usable, otherwise a message naming what's missing. */
+function addressProblem(address: UpsAddress, label: string): string | undefined {
+  const missing: string[] = [];
+  if (!address.postalCode) missing.push("postal code");
+  if (!address.city) missing.push("city");
+  if (!address.stateProvinceCode) missing.push("state");
+  if (!address.countryCode) missing.push("country");
+  if (missing.length === 0) return undefined;
+
+  const where =
+    label === "Origin"
+      ? ' Set it under Settings -> "Origin override", or fill it in on the Test Rate form.'
+      : "";
+  return `${label} address is incomplete (missing ${missing.join(", ")}).${where}`;
 }
 
 function toUpsAddress(address: CarrierAddress, residentialDefault: boolean): UpsAddress {

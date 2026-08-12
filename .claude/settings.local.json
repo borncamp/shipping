@@ -24,7 +24,10 @@
       "Bash(npm ls *)",
       "Bash(grep -vE \"^\\\\s*$\")",
       "Bash(grep -n \"costCents: 0, placements: \\\\[\\\\]\\\\|const cost = placement.costCents\\\\|best = { costCents\\\\|if \\(best === null || cost < best.costCents\\)\\\\|costCents: total, placements\" src/packing/pack.ts)",
-      "Bash(python3 -)"
+      "Bash(python3 -)",
+      "Bash(curl -sS -b j2.txt 'http://localhost:8789/api/admin/logs?limit=1')",
+      "Bash(curl -sS -X POST http://localhost:8789/carrier/rate/__TRACKED_VAR__ -H 'Content-Type: application/json' -d '{\"rate\":{\"origin\":{\"country\":\"US\",\"postal_code\":\"97201\",\"province\":\"OR\",\"city\":\"Portland\",\"address1\":\"100 Grove Rd\"},\"destination\":{\"country\":\"US\",\"postal_code\":\"78701\",\"province\":\"TX\",\"city\":\"Austin\",\"address1\":\"55 Elm St\"},\"items\":[{\"name\":\"Big\",\"sku\":\"BT\",\"quantity\":2,\"grams\":2268,\"price\":9900,\"vendor\":\"n\",\"requires_shipping\":true,\"taxable\":true,\"fulfillment_service\":\"manual\",\"properties\":null,\"product_id\":111,\"variant_id\":1},{\"name\":\"Small\",\"sku\":\"ST\",\"quantity\":1,\"grams\":1361,\"price\":4900,\"vendor\":\"n\",\"requires_shipping\":true,\"taxable\":true,\"fulfillment_service\":\"manual\",\"properties\":null,\"product_id\":222,\"variant_id\":2}],\"currency\":\"USD\"}}')",
+      "Bash(bash deploy.sh)"
     ]
   }
 }

@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "shipping-calc",
-      "database_id": "PLACEHOLDER_RUN_DEPLOY_SH_SETUP",
+      "database_id": "72a536ea-d988-480d-86d6-f63c36be6c20",
       "migrations_dir": "migrations"
     }
   ],
@@ -20,9 +20,5 @@
   "assets": {
     "directory": "public",
     "binding": "ASSETS"
-  },
-
-  "vars": {
-    "UPS_ENV": "cie"
   }
 }

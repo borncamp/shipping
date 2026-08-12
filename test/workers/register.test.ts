@@ -30,7 +30,13 @@ function client() {
   return createAdminClient(SHOP, "shpat_test", "2026-10", 20_000);
 }
 
+/** Attaching is opt-in, so most cases exercise it explicitly. */
 function run() {
+  return register(env.DB, client(), SHOP, ORIGIN, { attachToProfile: true });
+}
+
+/** The default path: register everything without touching live checkout. */
+function runWithoutAttach() {
   return register(env.DB, client(), SHOP, ORIGIN);
 }
 
@@ -199,6 +205,134 @@ describe("register: fresh install", () => {
   it("reports no warnings on a clean run", async () => {
     const result = await run();
     expect(result.warnings).toEqual([]);
+  });
+});
+
+describe("register: does not touch live checkout by default", () => {
+  it("registers everything but leaves the shipping profile alone", async () => {
+    const result = await runWithoutAttach();
+
+    // The carrier service, webhooks and tag cache are all invisible to
+    // customers. Attaching is the only step that changes a live storefront.
+    expect(result.carrierServiceId).toBe(CARRIER_GID);
+    expect(result.webhooksCreated).toHaveLength(4);
+    expect(result.productsCached).toBe(2);
+
+    expect(result.profileAttached).toBe(false);
+    expect(result.zonesAttached).toBe(0);
+    expect(
+      http.graphqlCalls.some((c) => c.operation === "DeliveryProfileUpdate"),
+    ).toBe(false);
+    // It should not even look at the profiles.
+    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfiles")).toBe(false);
+  });
+
+  it("says plainly that rates are not live yet, and how to go live", async () => {
+    const result = await runWithoutAttach();
+
+    expect(result.manualSteps).toHaveLength(1);
+    expect(result.manualSteps[0]).toMatch(/NOT live at checkout/);
+    expect(result.manualSteps[0]).toContain("--attach");
+    // Warn about the double-rates trap when cutting over from another app.
+    expect(result.manualSteps[0]).toMatch(/customers will see both/);
+  });
+});
+
+describe("register: multiple delivery profiles", () => {
+  /** A store that puts products into custom profiles, as most real ones do. */
+  function threeProfiles(attachedTo: string[] = []) {
+    const profile = (id: string, name: string, isDefault: boolean) => ({
+      id: `gid://shopify/DeliveryProfile/${id}`,
+      name,
+      default: isDefault,
+      profileLocationGroups: [
+        {
+          locationGroup: { id: `gid://shopify/DeliveryLocationGroup/${id}` },
+          locationGroupZones: {
+            nodes: [
+              {
+                zone: { id: `gid://shopify/DeliveryZone/${id}`, name: "US" },
+                methodDefinitions: {
+                  nodes: attachedTo.includes(name)
+                    ? [
+                        {
+                          id: `gid://md/${id}`,
+                          rateProvider: {
+                            __typename: "DeliveryParticipant",
+                            carrierService: { id: CARRIER_GID },
+                          },
+                        },
+                      ]
+                    : [],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    return {
+      deliveryProfiles: {
+        nodes: [
+          profile("1", "General profile", true),
+          profile("2", "plugs", false),
+          profile("3", "woody", false),
+        ],
+      },
+    };
+  }
+
+  it("attaches to every profile, not just the default one", async () => {
+    // Shopify picks the profile from the products in the cart. A carrier service
+    // on the General profile alone is simply never asked for rates on products
+    // that live in a custom profile -- silently, with no error anywhere.
+    http.graphql.DeliveryProfiles = threeProfiles();
+
+    const result = await run();
+
+    expect(result.profilesAttached.sort()).toEqual(["General profile", "plugs", "woody"]);
+    expect(result.zonesAttached).toBe(3);
+
+    const updates = http.graphqlCalls.filter((c) => c.operation === "DeliveryProfileUpdate");
+    expect(updates).toHaveLength(3);
+    expect(updates.map((u) => u.variables.id).sort()).toEqual([
+      "gid://shopify/DeliveryProfile/1",
+      "gid://shopify/DeliveryProfile/2",
+      "gid://shopify/DeliveryProfile/3",
+    ]);
+  });
+
+  it("skips profiles already carrying our rate and fills in the rest", async () => {
+    http.graphql.DeliveryProfiles = threeProfiles(["General profile"]);
+
+    const result = await run();
+
+    const updates = http.graphqlCalls.filter((c) => c.operation === "DeliveryProfileUpdate");
+    expect(updates.map((u) => u.variables.id).sort()).toEqual([
+      "gid://shopify/DeliveryProfile/2",
+      "gid://shopify/DeliveryProfile/3",
+    ]);
+    // All three end up covered, one of them without needing a mutation.
+    expect(result.zonesAttached).toBe(3);
+  });
+
+  it("names the failing profile when one update is rejected", async () => {
+    http.graphql.DeliveryProfiles = threeProfiles();
+    http.graphql.DeliveryProfileUpdate = (variables: any) =>
+      variables.id === "gid://shopify/DeliveryProfile/2"
+        ? {
+            deliveryProfileUpdate: {
+              profile: null,
+              userErrors: [{ message: "Zone is locked" }],
+            },
+          }
+        : { deliveryProfileUpdate: { profile: { id: variables.id }, userErrors: [] } };
+
+    const result = await run();
+
+    expect(result.warnings.join(" ")).toContain("plugs");
+    expect(result.warnings.join(" ")).toContain("Zone is locked");
   });
 });
 

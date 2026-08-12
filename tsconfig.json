@@ -4,7 +4,8 @@
     "lib": ["ES2022"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-pool-workers"],
+    // vite/client supplies import.meta.glob, used by the test schema helper.
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-pool-workers", "vite/client"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
