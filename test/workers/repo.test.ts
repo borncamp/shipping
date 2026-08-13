@@ -78,9 +78,9 @@ describe("getBoxes", () => {
     expect(big.costHintCents).toBeNull();
 
     const combos = big.loadouts.map((l) => l.items);
-    expect(combos).toContainEqual({ BigTree: 2 });
-    expect(combos).toContainEqual({ SmallTree: 3 });
-    expect(combos).toContainEqual({ BigTree: 1, SmallTree: 1 });
+    expect(combos).toContainEqual({ big_tree: 2 });
+    expect(combos).toContainEqual({ small_tree: 3 });
+    expect(combos).toContainEqual({ big_tree: 1, small_tree: 1 });
   });
 
   it("excludes disabled boxes", async () => {
@@ -190,8 +190,8 @@ describe("tagPrecedence", () => {
     const { shopId } = await seedShop();
     const boxes = await getBoxes(env.DB, shopId);
 
-    // Big Box sorts first; its first loadout is BigTree, then SmallTree.
-    expect(tagPrecedence(boxes)).toEqual(["BigTree", "SmallTree"]);
+    // Big Box sorts first; its first loadout is big_tree, then small_tree.
+    expect(tagPrecedence(boxes)).toEqual(["big_tree", "small_tree"]);
   });
 
   it("returns an empty list when nothing is configured", () => {

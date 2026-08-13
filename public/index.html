@@ -107,7 +107,7 @@
 </div>
 
 <script>
-const TABS = ["Boxes", "Services", "Settings", "Test Rate", "Logs"];
+const TABS = ["Boxes", "Coverage", "Services", "Settings", "Test Rate", "Logs"];
 
 // A spread of cities for calibration, used as one-click presets for both ends of
 // the shipment. The postal code is what actually drives the UPS zone; the street
@@ -231,6 +231,7 @@ function render() {
   syncTags();
   const view = $("view");
   if (tab === "Boxes") view.replaceChildren(renderBoxes());
+  else if (tab === "Coverage") view.replaceChildren(renderCoverage());
   else if (tab === "Services") view.replaceChildren(renderServices());
   else if (tab === "Settings") view.replaceChildren(renderSettings());
   else if (tab === "Test Rate") view.replaceChildren(renderTest());
@@ -255,6 +256,13 @@ function renderBoxes() {
   for (const warning of config.validation?.warnings ?? []) {
     section.append(el("div", { className: "warn" }, warning));
   }
+
+  if (coverage && coverage.totalUncovered > 0) {
+    section.append(el("div", { className: "warn" },
+      `${coverage.totalUncovered} active products match no rule below — see the Coverage tab.`));
+  }
+
+  section.append(tagManager());
 
   config.boxes.forEach((box, index) => section.append(boxCard(box, index)));
 
@@ -285,6 +293,57 @@ function renderBoxes() {
   );
   section.append(bar);
   return section;
+}
+
+/** The shipping-tag vocabulary the loadout pickers draw from. */
+function tagManager() {
+  const card = el("div", { className: "card" });
+  card.append(el("label", {}, "Shipping tags"));
+  card.append(el("p", { className: "hint" },
+    "These are the tags your packing rules can use. The count is how many active " +
+    "products carry each one in Shopify — a zero means nothing is tagged yet, so " +
+    "rules using it will never match."));
+
+  const row = el("div", { className: "row" });
+  for (const entry of config.shippingTags ?? []) {
+    const zero = entry.activeProductCount === 0;
+    row.append(el("span", {
+      className: "loadout",
+      style: "padding:4px 8px;margin:0",
+      title: zero ? "No active product carries this tag" : "",
+    },
+      el("code", {}, entry.tag),
+      el("span", { className: zero ? "status bad" : "status" },
+        ` ${entry.activeProductCount}`),
+      el("button", {
+        className: "act tiny danger",
+        onclick: async () => {
+          const remaining = config.shippingTags
+            .filter((t) => t.tag !== entry.tag).map((t) => t.tag);
+          await api("/shipping-tags", { method: "PUT", body: JSON.stringify(remaining) });
+          config = await api("/config");
+          render();
+        },
+      }, "×"),
+    ));
+  }
+  card.append(row);
+
+  const input = el("input", { placeholder: "new_tag_name", className: "tag" });
+  card.append(el("div", { className: "bar" },
+    input,
+    el("button", {
+      className: "act", onclick: async () => {
+        const name = input.value.trim();
+        if (!name) return;
+        const tags = [...(config.shippingTags ?? []).map((t) => t.tag), name];
+        await api("/shipping-tags", { method: "PUT", body: JSON.stringify(tags) });
+        config = await api("/config");
+        render();
+      },
+    }, "Add tag"),
+  ));
+  return card;
 }
 
 function boxCard(box, index) {
@@ -343,10 +402,17 @@ function loadoutRow(box, loadout, li) {
     }));
     row.append(el("span", { className: "plus" }, "×"));
 
-    const tagInput = el("input", {
-      className: "tag", value: tag, placeholder: "Shopify tag",
+    // A picker over the stored vocabulary, not free text: typing a tag here that
+    // does not exist in Shopify is the failure this whole feature exists to stop.
+    const known = config.shippingTags ?? [];
+    const options = known.some((t) => t.tag === tag)
+      ? known
+      : [...known, { tag, activeProductCount: 0 }];
+
+    const tagInput = el("select", {
+      className: "tag",
       onchange: (e) => {
-        const next = e.target.value.trim();
+        const next = e.target.value;
         const items = {};
         for (const [k, v] of Object.entries(loadout.items)) items[k === tag ? next : k] = v;
         delete items[""];
@@ -354,7 +420,10 @@ function loadoutRow(box, loadout, li) {
         render();
       },
     });
-    tagInput.setAttribute("list", "known-tags");
+    for (const opt of options) {
+      tagInput.append(el("option", { value: opt.tag, selected: opt.tag === tag },
+        `${opt.tag} (${opt.activeProductCount})`));
+    }
     row.append(tagInput);
 
     row.append(el("button", {
@@ -366,9 +435,14 @@ function loadoutRow(box, loadout, li) {
   row.append(el("button", {
     className: "act tiny",
     onclick: () => {
-      let name = "NewTag", n = 1;
-      while (name in loadout.items) name = `NewTag${++n}`;
-      loadout.items[name] = 1;
+      const known = (config.shippingTags ?? []).map((t) => t.tag);
+      const next = known.find((t) => !(t in loadout.items));
+      if (!next) {
+        alert("Every configured shipping tag is already in this combination. " +
+              "Add a new tag under Manage tags on the Boxes tab.");
+        return;
+      }
+      loadout.items[next] = 1;
       render();
     },
   }, "+ tag"));
@@ -380,6 +454,90 @@ function loadoutRow(box, loadout, li) {
   }, "Remove combination"));
 
   return row;
+}
+
+// --- Coverage ---------------------------------------------------------------
+
+let coverage = null;
+
+function renderCoverage() {
+  const section = el("section");
+  section.append(el("p", { className: "hint" },
+    "Active products that no packing rule matches. These fall through to the " +
+    "\"items with no configured tag\" behaviour on the Settings tab, which means " +
+    "they ship in the wrong box at the wrong price without any error. Drafts and " +
+    "archived products are excluded."));
+
+  const msg = el("span", { id: "covMsg" });
+  section.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act primary", onclick: async () => {
+        status($("covMsg"), "Loading…");
+        try { coverage = await api("/coverage"); render(); }
+        catch (e) { status($("covMsg"), e.message, false); }
+      },
+    }, coverage ? "Refresh" : "Run coverage check"),
+    msg,
+  ));
+
+  if (!coverage) return section;
+
+  const headline = coverage.totalUncovered === 0
+    ? el("div", { className: "card" },
+        el("strong", {}, `All ${coverage.totalActive} active products are covered.`))
+    : el("div", { className: "warn" },
+        `${coverage.totalUncovered} of ${coverage.totalActive} active products match no rule.`);
+  section.append(headline);
+
+  const tagCard = el("div", { className: "card" });
+  tagCard.append(el("label", {}, "Tag census (active products)"));
+  const tt = el("table");
+  tt.append(el("thead", {}, el("tr", {},
+    el("th", {}, "Tag"), el("th", {}, "Products"), el("th", {}, "Used in a rule"))));
+  const tb = el("tbody");
+  for (const row of coverage.tagCounts) {
+    tb.append(el("tr", {},
+      el("td", {}, el("code", {}, row.tag)),
+      el("td", { className: row.count === 0 ? "status bad" : "" }, String(row.count)),
+      el("td", {}, row.inUse ? "yes" : "—")));
+  }
+  tt.append(tb);
+  tagCard.append(el("div", { className: "scroll" }, tt));
+  section.append(tagCard);
+
+  for (const profile of coverage.profiles) {
+    const card = el("div", { className: "card" });
+    card.append(el("div", { className: "row" },
+      el("strong", {}, profile.name),
+      el("span", { className: "status" },
+        `${profile.uncoveredCount} uncovered of ${profile.total} active`)));
+
+    if (profile.uncoveredCount === 0) {
+      card.append(el("p", { className: "hint" }, "Fully covered."));
+    } else {
+      const table = el("table");
+      table.append(el("thead", {}, el("tr", {},
+        el("th", {}, "Product"), el("th", {}, "Tags it does have"))));
+      const body = el("tbody");
+      for (const row of profile.uncovered) {
+        const link = el("a", {
+          href: `https://${coverage.shopDomain}/admin/products/${row.productId}`,
+          target: "_blank", rel: "noreferrer",
+        }, row.productId);
+        body.append(el("tr", {},
+          el("td", {}, link),
+          el("td", {}, row.tags.join(", ") || "(none)")));
+      }
+      table.append(body);
+      card.append(el("div", { className: "scroll" }, table));
+      if (profile.uncoveredCount > profile.uncovered.length) {
+        card.append(el("p", { className: "hint" },
+          `Showing the first ${profile.uncovered.length}.`));
+      }
+    }
+    section.append(card);
+  }
+  return section;
 }
 
 // --- Services ---------------------------------------------------------------

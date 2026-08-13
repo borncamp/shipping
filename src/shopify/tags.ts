@@ -60,25 +60,70 @@ export async function resolveProductTags(
   return resolved;
 }
 
+export interface ProductCacheEntry {
+  id: string;
+  tags: string[];
+  /** ACTIVE | DRAFT | ARCHIVED. Only ACTIVE products appear in coverage. */
+  status?: string;
+  /** Delivery profile name, used to group the coverage report. */
+  profileName?: string | null;
+}
+
 export async function writeTags(
   db: D1Database,
   shopId: number,
-  entries: Array<{ id: string; tags: string[] }>,
+  entries: ProductCacheEntry[],
+): Promise<void> {
+  if (entries.length === 0) return;
+
+  // COALESCE on update so a caller that knows only tags (the product webhook)
+  // doesn't wipe the profile recorded by the backfill, and vice versa.
+  const statements = entries.map((entry) =>
+    db
+      .prepare(
+        `INSERT INTO product_tags (shop_id, product_id, tags_json, status, profile_name, updated_at)
+         VALUES (?, ?, ?, COALESCE(?, 'ACTIVE'), ?, unixepoch())
+         ON CONFLICT(shop_id, product_id)
+         DO UPDATE SET tags_json    = excluded.tags_json,
+                       status       = COALESCE(excluded.status, product_tags.status),
+                       profile_name = COALESCE(excluded.profile_name, product_tags.profile_name),
+                       updated_at   = excluded.updated_at`,
+      )
+      .bind(
+        shopId,
+        entry.id,
+        JSON.stringify(entry.tags),
+        entry.status ?? null,
+        entry.profileName ?? null,
+      ),
+  );
+
+  // D1 caps batch size; chunk to stay well under it.
+  for (let i = 0; i < statements.length; i += 50) {
+    await db.batch(statements.slice(i, i + 50));
+  }
+}
+
+/**
+ * Record which delivery profile each product belongs to, without touching tags.
+ * Profile membership is not carried on product webhooks, so it is refreshed
+ * during registration rather than kept live.
+ */
+export async function writeProfileMembership(
+  db: D1Database,
+  shopId: number,
+  entries: Array<{ id: string; profileName: string }>,
 ): Promise<void> {
   if (entries.length === 0) return;
 
   const statements = entries.map((entry) =>
     db
       .prepare(
-        `INSERT INTO product_tags (shop_id, product_id, tags_json, updated_at)
-         VALUES (?, ?, ?, unixepoch())
-         ON CONFLICT(shop_id, product_id)
-         DO UPDATE SET tags_json = excluded.tags_json, updated_at = excluded.updated_at`,
+        `UPDATE product_tags SET profile_name = ? WHERE shop_id = ? AND product_id = ?`,
       )
-      .bind(shopId, entry.id, JSON.stringify(entry.tags)),
+      .bind(entry.profileName, shopId, entry.id),
   );
 
-  // D1 caps batch size; chunk to stay well under it.
   for (let i = 0; i < statements.length; i += 50) {
     await db.batch(statements.slice(i, i + 50));
   }

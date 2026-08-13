@@ -15,10 +15,10 @@ beforeEach(async () => {
   clearCacheMemo();
   http = installFetchStub();
   ({ shopId } = await seedShop());
-  // Product 111 is a BigTree (plus noise tags), 222 a SmallTree.
+  // Product 111 is a big_tree (plus noise tags), 222 a small_tree.
   await writeTags(env.DB, shopId, [
-    { id: "111", tags: ["BigTree", "sale"] },
-    { id: "222", tags: ["SmallTree"] },
+    { id: "111", tags: ["big_tree", "sale"] },
+    { id: "222", tags: ["small_tree"] },
   ]);
 });
 
@@ -55,7 +55,7 @@ describe("quoteShipment: happy path", () => {
       ]),
     );
 
-    // 2 BigTree + 1 SmallTree -> one big box and one SMALL box.
+    // 2 big_tree + 1 small_tree -> one big box and one SMALL box.
     expect(result.packing.boxes.map((b) => b.box.name).sort()).toEqual([
       "Big Box",
       "Small Box",
@@ -417,7 +417,7 @@ describe("quoteShipment: unmatched items", () => {
       ]),
     );
 
-    // Only the BigTree is packed; the Mulch is dropped.
+    // Only the big_tree is packed; the Mulch is dropped.
     expect(result.packages).toHaveLength(1);
   });
 

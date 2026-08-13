@@ -7,10 +7,10 @@ import { matchTag } from "./tags.js";
  * those the first in precedence order wins.
  */
 describe("matchTag", () => {
-  const precedence = ["BigTree", "SmallTree"];
+  const precedence = ["big_tree", "small_tree"];
 
   it("picks the configured tag and ignores unrelated ones", () => {
-    expect(matchTag(["sale", "BigTree", "new"], precedence)).toBe("BigTree");
+    expect(matchTag(["sale", "big_tree", "new"], precedence)).toBe("big_tree");
   });
 
   it("returns null when no tag is configured", () => {
@@ -19,28 +19,28 @@ describe("matchTag", () => {
   });
 
   it("resolves multi-match products by precedence, not product tag order", () => {
-    // The product lists SmallTree first, but BigTree has higher precedence.
-    expect(matchTag(["SmallTree", "BigTree"], precedence)).toBe("BigTree");
-    expect(matchTag(["SmallTree", "BigTree"], ["SmallTree", "BigTree"])).toBe("SmallTree");
+    // The product lists small_tree first, but big_tree has higher precedence.
+    expect(matchTag(["small_tree", "big_tree"], precedence)).toBe("big_tree");
+    expect(matchTag(["small_tree", "big_tree"], ["small_tree", "big_tree"])).toBe("small_tree");
   });
 
   it("matches case-insensitively, since tags are typed by hand", () => {
-    expect(matchTag(["bigtree"], precedence)).toBe("BigTree");
-    expect(matchTag(["BIGTREE"], precedence)).toBe("BigTree");
+    expect(matchTag(["BIG_TREE"], precedence)).toBe("big_tree");
+    expect(matchTag(["Big_Tree"], precedence)).toBe("big_tree");
   });
 
   it("tolerates surrounding whitespace on both sides", () => {
-    expect(matchTag([" BigTree "], precedence)).toBe("BigTree");
-    expect(matchTag(["BigTree"], [" BigTree "])).toBe(" BigTree ");
+    expect(matchTag([" big_tree "], precedence)).toBe("big_tree");
+    expect(matchTag(["big_tree"], [" big_tree "])).toBe(" big_tree ");
   });
 
   it("returns the configured spelling, not the product's spelling", () => {
     // The packer keys boxes off the configured tag, so casing must be normalised
     // to the configuration or lookups miss.
-    expect(matchTag(["bigTREE"], precedence)).toBe("BigTree");
+    expect(matchTag(["BIG_tree"], precedence)).toBe("big_tree");
   });
 
   it("returns null when nothing is configured at all", () => {
-    expect(matchTag(["BigTree"], [])).toBeNull();
+    expect(matchTag(["big_tree"], [])).toBeNull();
   });
 });

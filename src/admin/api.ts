@@ -1,12 +1,17 @@
 import { Hono } from "hono";
 import { quoteShipment } from "../carrier/quote.js";
 import {
+  getActiveProducts,
   getBoxes,
   getServices,
   getSettings,
+  getShippingTags,
   getShopByDomain,
   parseRateMode,
+  setShippingTags,
+  tagPrecedence,
 } from "../config/repo.js";
+import { matchTag } from "../shopify/tags.js";
 import { ensureShop } from "../config/seed.js";
 import type { Env } from "../env.js";
 import { adminClientFor } from "../shopify/auth.js";
@@ -69,13 +74,27 @@ adminApi.get("/config", async (c) => {
     getShopByDomain(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN),
   ]);
 
-  const { results: tagRows } = await c.env.DB.prepare(
-    `SELECT DISTINCT tag FROM box_loadout_items i
-     JOIN box_loadouts l ON l.id = i.loadout_id
-     JOIN boxes b ON b.id = l.box_id WHERE b.shop_id = ? ORDER BY tag`,
-  )
-    .bind(shopId)
-    .all<{ tag: string }>();
+  // The picker offers the stored vocabulary UNION whatever rules already use, so
+  // it can bootstrap before any product carries a tag, and never hides a tag
+  // that is live in a rule.
+  const [vocabulary, products] = await Promise.all([
+    getShippingTags(c.env.DB, shopId),
+    getActiveProducts(c.env.DB, shopId),
+  ]);
+  const precedence = tagPrecedence(boxes);
+
+  const counts = new Map<string, number>();
+  for (const tag of new Set([...vocabulary, ...precedence])) counts.set(tag, 0);
+  for (const product of products) {
+    const lowered = new Set(product.tags.map((t) => t.trim().toLowerCase()));
+    for (const tag of counts.keys()) {
+      if (lowered.has(tag.trim().toLowerCase())) counts.set(tag, counts.get(tag)! + 1);
+    }
+  }
+
+  const shippingTags = [...counts.entries()]
+    .map(([tag, activeProductCount]) => ({ tag, activeProductCount }))
+    .sort((a, b) => a.tag.localeCompare(b.tag));
 
   return c.json({
     shop: {
@@ -88,10 +107,20 @@ adminApi.get("/config", async (c) => {
     boxes,
     services,
     settings,
-    knownTags: tagRows.map((r) => r.tag),
+    shippingTags,
+    knownTags: shippingTags.map((t) => t.tag),
     upsServiceNames: UPS_SERVICE_NAMES,
-    validation: validateConfig(boxes),
+    validation: validateConfig(boxes, shippingTags),
   });
+});
+
+adminApi.put("/shipping-tags", async (c) => {
+  const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
+  const tags = await c.req.json<string[]>();
+  if (!Array.isArray(tags)) return c.json({ error: "Expected an array of tags" }, 400);
+
+  await setShippingTags(c.env.DB, shopId, tags);
+  return c.json({ ok: true, tags: await getShippingTags(c.env.DB, shopId) });
 });
 
 interface BoxPayload {
@@ -352,6 +381,65 @@ adminApi.post("/test-rate", async (c) => {
   });
 });
 
+// --- coverage ---------------------------------------------------------------
+
+/**
+ * Which active products no packing rule will match.
+ *
+ * Deliberately resolves products with the same `tagPrecedence` + `matchTag` the
+ * live rate path uses, so the report can never quietly disagree with what
+ * checkout actually does.
+ */
+adminApi.get("/coverage", async (c) => {
+  const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
+  const [boxes, products, vocabulary] = await Promise.all([
+    getBoxes(c.env.DB, shopId),
+    getActiveProducts(c.env.DB, shopId),
+    getShippingTags(c.env.DB, shopId),
+  ]);
+
+  const precedence = tagPrecedence(boxes);
+  const byProfile = new Map<string, { total: number; uncovered: CoverageRow[] }>();
+  const tagCounts = new Map<string, number>();
+  for (const tag of new Set([...precedence, ...vocabulary])) tagCounts.set(tag, 0);
+
+  for (const product of products) {
+    const profile = product.profileName ?? "(no profile)";
+    const bucket = byProfile.get(profile) ?? { total: 0, uncovered: [] };
+    bucket.total++;
+
+    const matched = matchTag(product.tags, precedence);
+    if (matched) {
+      tagCounts.set(matched, (tagCounts.get(matched) ?? 0) + 1);
+    } else {
+      bucket.uncovered.push({ productId: product.productId, tags: product.tags });
+    }
+    byProfile.set(profile, bucket);
+  }
+
+  return c.json({
+    shopDomain: c.env.SHOPIFY_SHOP_DOMAIN,
+    totalActive: products.length,
+    totalUncovered: [...byProfile.values()].reduce((n, b) => n + b.uncovered.length, 0),
+    profiles: [...byProfile.entries()]
+      .map(([name, b]) => ({
+        name,
+        total: b.total,
+        uncovered: b.uncovered.slice(0, 200),
+        uncoveredCount: b.uncovered.length,
+      }))
+      .sort((a, b) => b.uncoveredCount - a.uncoveredCount || a.name.localeCompare(b.name)),
+    tagCounts: [...tagCounts.entries()]
+      .map(([tag, count]) => ({ tag, count, inUse: precedence.includes(tag) }))
+      .sort((a, b) => a.tag.localeCompare(b.tag)),
+  });
+});
+
+interface CoverageRow {
+  productId: string;
+  tags: string[];
+}
+
 // --- logs -------------------------------------------------------------------
 
 adminApi.get("/logs", async (c) => {
@@ -415,8 +503,22 @@ adminApi.post("/register", async (c) => {
 // ---------------------------------------------------------------------------
 
 /** Config problems worth surfacing before they silently break checkout. */
-function validateConfig(boxes: ReturnType<typeof getBoxes> extends Promise<infer T> ? T : never) {
+function validateConfig(
+  boxes: ReturnType<typeof getBoxes> extends Promise<infer T> ? T : never,
+  shippingTags: Array<{ tag: string; activeProductCount: number }> = [],
+) {
   const warnings: string[] = [];
+
+  // A rule for a tag no product carries looks perfectly fine in the editor and
+  // silently never fires -- the exact failure mode tags are prone to.
+  const used = new Set(tagPrecedence(boxes).map((t) => t.trim().toLowerCase()));
+  for (const { tag, activeProductCount } of shippingTags) {
+    if (activeProductCount === 0 && used.has(tag.trim().toLowerCase())) {
+      warnings.push(
+        `No active product carries the tag "${tag}", so rules using it will never match.`,
+      );
+    }
+  }
 
   for (const box of boxes) {
     if (box.loadouts.length === 0) {

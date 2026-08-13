@@ -23,9 +23,9 @@ const BOXES: BoxSpec[] = [
     maxWeightLb: 150,
     costHintCents: null,
     loadouts: [
-      { id: "big-a", items: { BigTree: 2 } },
-      { id: "big-b", items: { SmallTree: 3 } },
-      { id: "big-c", items: { BigTree: 1, SmallTree: 1 } },
+      { id: "big-a", items: { big_tree: 2 } },
+      { id: "big-b", items: { small_tree: 3 } },
+      { id: "big-c", items: { big_tree: 1, small_tree: 1 } },
     ],
   },
   {
@@ -37,7 +37,7 @@ const BOXES: BoxSpec[] = [
     tareWeightLb: 1,
     maxWeightLb: 150,
     costHintCents: null,
-    loadouts: [{ id: "small-a", items: { SmallTree: 2 } }],
+    loadouts: [{ id: "small-a", items: { small_tree: 2 } }],
   },
   {
     id: "mixed",
@@ -49,15 +49,15 @@ const BOXES: BoxSpec[] = [
     maxWeightLb: 70,
     costHintCents: null,
     loadouts: [
-      { id: "mixed-a", items: { Shrub: 4 } },
-      { id: "mixed-b", items: { Shrub: 2, SmallTree: 2 } },
-      { id: "mixed-c", items: { BigTree: 1, Shrub: 1 } },
+      { id: "mixed-a", items: { big_shrub: 4 } },
+      { id: "mixed-b", items: { big_shrub: 2, small_tree: 2 } },
+      { id: "mixed-c", items: { big_tree: 1, big_shrub: 1 } },
     ],
   },
 ];
 
 function cart(spec: Record<string, number>): CartUnit[] {
-  const weights: Record<string, number> = { BigTree: 5, SmallTree: 3, Shrub: 8 };
+  const weights: Record<string, number> = { big_tree: 5, small_tree: 3, big_shrub: 8 };
   return expandUnits(
     Object.entries(spec).map(([tag, quantity]) => ({
       ref: tag,
@@ -77,14 +77,14 @@ function time(fn: () => unknown): number {
 describe("packing performance", () => {
   it("solves a typical cart in single-digit milliseconds", () => {
     // The overwhelmingly common case: a handful of trees.
-    const elapsed = time(() => pack(BOXES, cart({ BigTree: 2, SmallTree: 3 })));
+    const elapsed = time(() => pack(BOXES, cart({ big_tree: 2, small_tree: 3 })));
     expect(elapsed).toBeLessThan(50);
   });
 
   it("solves a large retail order well inside budget", () => {
     let result: ReturnType<typeof pack> | null = null;
     const elapsed = time(() => {
-      result = pack(BOXES, cart({ BigTree: 10, SmallTree: 15, Shrub: 8 }));
+      result = pack(BOXES, cart({ big_tree: 10, small_tree: 15, big_shrub: 8 }));
     });
 
     expect(elapsed).toBeLessThan(500);
@@ -94,7 +94,7 @@ describe("packing performance", () => {
   it("bounds a wholesale-sized cart rather than running away", () => {
     let result: ReturnType<typeof pack> | null = null;
     const elapsed = time(() => {
-      result = pack(BOXES, cart({ BigTree: 40, SmallTree: 60, Shrub: 30 }));
+      result = pack(BOXES, cart({ big_tree: 40, small_tree: 60, big_shrub: 30 }));
     });
 
     // Whether it finishes exactly or falls back to greedy, it must return fast
@@ -107,7 +107,7 @@ describe("packing performance", () => {
   it("respects the node budget as a hard stop", () => {
     let result: ReturnType<typeof pack> | null = null;
     const elapsed = time(() => {
-      result = pack(BOXES, cart({ BigTree: 60, SmallTree: 90, Shrub: 60 }), {
+      result = pack(BOXES, cart({ big_tree: 60, small_tree: 90, big_shrub: 60 }), {
         nodeBudget: 5000,
       });
     });
@@ -123,17 +123,17 @@ describe("packing performance", () => {
       id: "wide",
       loadouts: Array.from({ length: 20 }, (_, i) => ({
         id: `wide-${i}`,
-        items: { BigTree: (i % 3) + 1, SmallTree: (i % 4) + 1 },
+        items: { big_tree: (i % 3) + 1, small_tree: (i % 4) + 1 },
       })),
     };
 
-    const elapsed = time(() => pack([wide, ...BOXES], cart({ BigTree: 8, SmallTree: 12 })));
+    const elapsed = time(() => pack([wide, ...BOXES], cart({ big_tree: 8, small_tree: 12 })));
     expect(elapsed).toBeLessThan(1000);
   });
 
   it("is not quadratic in cart size", () => {
-    const small = time(() => pack(BOXES, cart({ BigTree: 5, SmallTree: 5 })));
-    const large = time(() => pack(BOXES, cart({ BigTree: 20, SmallTree: 20 })));
+    const small = time(() => pack(BOXES, cart({ big_tree: 5, small_tree: 5 })));
+    const large = time(() => pack(BOXES, cart({ big_tree: 20, small_tree: 20 })));
 
     // Memoisation is on the remaining-count vector, so growth should be mild.
     // A blow-up here means the memo key or the pruning regressed.

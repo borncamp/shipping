@@ -1,6 +1,6 @@
 import { ensureShop } from "../config/seed.js";
 import { assertNoUserErrors, type AdminClient } from "./admin.js";
-import { writeTags } from "./tags.js";
+import { writeProfileMembership, writeTags } from "./tags.js";
 import { WEBHOOK_TOPICS } from "./webhooks.js";
 
 /**
@@ -90,14 +90,31 @@ export async function register(
       );
     }
   } else {
-    manualSteps.push(
-      "Rates are NOT live at checkout yet -- nothing customer-facing has changed. " +
-        "When you are ready to cut over, either run `./deploy.sh register --attach`, " +
-        "or add it to one zone by hand: Shopify admin > Settings > Shipping and " +
-        "delivery > (your profile) > Manage rates > Add rate > " +
-        `"Use carrier or app to calculate rates" > select "${CARRIER_SERVICE_NAME}". ` +
-        "Remove your old app's rate at the same time, or customers will see both.",
-    );
+    // Report the ACTUAL state rather than assuming "not attached". Claiming
+    // rates are not live when they already are is exactly the kind of confident
+    // wrong answer that sends someone debugging the wrong thing.
+    try {
+      const existing = await findAttachedProfiles(client, carrierServiceId);
+      profilesAttached = existing;
+      profileAttached = existing.length > 0;
+      zonesAttached = existing.length;
+
+      if (existing.length > 0) {
+        manualSteps.push(
+          `Already live at checkout on: ${existing.join(", ")}. ` +
+            "This run did not change that. Use the Settings tab's rate mode to " +
+            "control visibility, or remove the rate in Shopify to detach.",
+        );
+      } else {
+        manualSteps.push(
+          "Rates are NOT live at checkout -- nothing customer-facing has changed. " +
+            "When you are ready to cut over, run `./deploy.sh register --attach`. " +
+            "Remove your old app's rate at the same time, or customers will see both.",
+        );
+      }
+    } catch (error) {
+      warnings.push(`Could not check shipping profiles: ${(error as Error).message}`);
+    }
   }
 
   // --- webhooks -------------------------------------------------------------
@@ -269,6 +286,28 @@ async function attachToDeliveryProfile(
   return { attached: totalZones > 0, zonesAttached: totalZones, profiles: touched };
 }
 
+/** Read-only: which profiles already carry our rate. */
+async function findAttachedProfiles(
+  client: AdminClient,
+  carrierServiceId: string,
+): Promise<string[]> {
+  const data = await client.request<any>(DELIVERY_PROFILES_QUERY);
+  const attached: string[] = [];
+
+  for (const profile of data.deliveryProfiles?.nodes ?? []) {
+    const hasOurs = (profile.profileLocationGroups ?? []).some((group: any) =>
+      (group.locationGroupZones?.nodes ?? []).some((zone: any) =>
+        (zone.methodDefinitions?.nodes ?? []).some(
+          (definition: any) =>
+            definition?.rateProvider?.carrierService?.id === carrierServiceId,
+        ),
+      ),
+    );
+    if (hasOurs) attached.push(profile.name ?? profile.id);
+  }
+  return attached;
+}
+
 async function attachToOneProfile(
   client: AdminClient,
   carrierServiceId: string,
@@ -385,7 +424,21 @@ const PRODUCTS_QUERY = `
   query AllProducts($cursor: String) {
     products(first: 250, after: $cursor) {
       pageInfo { hasNextPage endCursor }
-      nodes { id tags }
+      nodes { id tags status }
+    }
+  }
+`;
+
+const PROFILE_ITEMS_QUERY = `
+  query ProfileItems($cursor: String) {
+    deliveryProfiles(first: 10) {
+      nodes {
+        name
+        profileItems(first: 250, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { product { id } }
+        }
+      }
     }
   }
 `;
@@ -402,12 +455,17 @@ async function backfillTags(
   // live-lookup path in tags.ts covers anything not cached here.
   for (let page = 0; page < 40; page++) {
     const data: any = await client.request(PRODUCTS_QUERY, { cursor });
-    const nodes: Array<{ id: string; tags: string[] }> = data.products?.nodes ?? [];
+    const nodes: Array<{ id: string; tags: string[]; status?: string }> =
+      data.products?.nodes ?? [];
 
     await writeTags(
       db,
       shopId,
-      nodes.map((node) => ({ id: node.id.split("/").pop()!, tags: node.tags ?? [] })),
+      nodes.map((node) => ({
+        id: node.id.split("/").pop()!,
+        tags: node.tags ?? [],
+        status: node.status ?? "ACTIVE",
+      })),
     );
     total += nodes.length;
 
@@ -415,5 +473,46 @@ async function backfillTags(
     cursor = data.products.pageInfo.endCursor;
   }
 
+  await backfillProfileMembership(db, client, shopId);
   return total;
+}
+
+/**
+ * Record which delivery profile each product belongs to.
+ *
+ * Not available on product webhooks, so it is only as fresh as the last
+ * registration. It feeds the coverage report, never rate matching, so a stale
+ * entry mislabels a row rather than mispricing an order.
+ */
+async function backfillProfileMembership(
+  db: D1Database,
+  client: AdminClient,
+  shopId: number,
+): Promise<void> {
+  let cursor: string | null = null;
+
+  for (let page = 0; page < 40; page++) {
+    const data: any = await client.request(PROFILE_ITEMS_QUERY, { cursor });
+    const profiles: any[] = data.deliveryProfiles?.nodes ?? [];
+
+    const entries: Array<{ id: string; profileName: string }> = [];
+    let hasNext = false;
+    let nextCursor: string | null = null;
+
+    for (const profile of profiles) {
+      for (const item of profile.profileItems?.nodes ?? []) {
+        const gid = item?.product?.id;
+        if (gid) entries.push({ id: gid.split("/").pop()!, profileName: profile.name });
+      }
+      // Profiles page independently; keep going while any still has more.
+      if (profile.profileItems?.pageInfo?.hasNextPage) {
+        hasNext = true;
+        nextCursor = profile.profileItems.pageInfo.endCursor;
+      }
+    }
+
+    await writeProfileMembership(db, shopId, entries);
+    if (!hasNext) break;
+    cursor = nextCursor;
+  }
 }

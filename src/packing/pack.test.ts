@@ -5,8 +5,8 @@ import type { BoxSpec, CartUnit } from "./types.js";
 /**
  * The reference configuration, mirroring how it reads in the admin UI:
  *
- *   permit_in_big_box(2 BigTree, 3 SmallTree, 1 BigTree + 1 SmallTree)
- *   permit_in_small_box(2 SmallTree)
+ *   permit_in_big_box(2 big_tree, 3 small_tree, 1 big_tree + 1 small_tree)
+ *   permit_in_small_box(2 small_tree)
  */
 const BIG: BoxSpec = {
   id: "big",
@@ -18,9 +18,9 @@ const BIG: BoxSpec = {
   maxWeightLb: null,
   costHintCents: null,
   loadouts: [
-    { id: "big-a", items: { BigTree: 2 } },
-    { id: "big-b", items: { SmallTree: 3 } },
-    { id: "big-c", items: { BigTree: 1, SmallTree: 1 } },
+    { id: "big-a", items: { big_tree: 2 } },
+    { id: "big-b", items: { small_tree: 3 } },
+    { id: "big-c", items: { big_tree: 1, small_tree: 1 } },
   ],
 };
 
@@ -33,13 +33,13 @@ const SMALL: BoxSpec = {
   tareWeightLb: 1,
   maxWeightLb: null,
   costHintCents: null,
-  loadouts: [{ id: "small-a", items: { SmallTree: 2 } }],
+  loadouts: [{ id: "small-a", items: { small_tree: 2 } }],
 };
 
 const BOXES = [BIG, SMALL];
 
 function cart(spec: Record<string, number>): CartUnit[] {
-  const weights: Record<string, number> = { BigTree: 5, SmallTree: 3, Mulch: 20 };
+  const weights: Record<string, number> = { big_tree: 5, small_tree: 3, Mulch: 20 };
   return expandUnits(
     Object.entries(spec).map(([tag, quantity]) => ({
       ref: tag,
@@ -62,28 +62,28 @@ function contentsOf(result: ReturnType<typeof pack>, boxName: string): string[][
 }
 
 describe("packing: the worked examples", () => {
-  it("puts 1 BigTree + 1 SmallTree in a single big box", () => {
-    const result = pack(BOXES, cart({ BigTree: 1, SmallTree: 1 }));
+  it("puts 1 big_tree + 1 small_tree in a single big box", () => {
+    const result = pack(BOXES, cart({ big_tree: 1, small_tree: 1 }));
 
     expect(boxNames(result)).toEqual(["Big Box"]);
-    expect(contentsOf(result, "Big Box")[0]).toEqual(["BigTree", "SmallTree"]);
+    expect(contentsOf(result, "Big Box")[0]).toEqual(["big_tree", "small_tree"]);
     expect(result.exact).toBe(true);
   });
 
-  it("splits 2 BigTree + 1 SmallTree into one big and one SMALL box", () => {
-    // The regression that matters. A naive first-fit fills big{BigTree,SmallTree}
-    // then needs a second BIG box for the leftover BigTree. The cost search
-    // instead picks big{2 BigTree} + small{1 SmallTree}.
-    const result = pack(BOXES, cart({ BigTree: 2, SmallTree: 1 }));
+  it("splits 2 big_tree + 1 small_tree into one big and one SMALL box", () => {
+    // The regression that matters. A naive first-fit fills big{big_tree,small_tree}
+    // then needs a second BIG box for the leftover big_tree. The cost search
+    // instead picks big{2 big_tree} + small{1 small_tree}.
+    const result = pack(BOXES, cart({ big_tree: 2, small_tree: 1 }));
 
     expect(boxNames(result)).toEqual(["Big Box", "Small Box"]);
-    expect(contentsOf(result, "Big Box")[0]).toEqual(["BigTree", "BigTree"]);
-    expect(contentsOf(result, "Small Box")[0]).toEqual(["SmallTree"]);
+    expect(contentsOf(result, "Big Box")[0]).toEqual(["big_tree", "big_tree"]);
+    expect(contentsOf(result, "Small Box")[0]).toEqual(["small_tree"]);
   });
 
-  it("uses two small boxes for 4 SmallTree when that beats big + small", () => {
+  it("uses two small boxes for 4 small_tree when that beats big + small", () => {
     // big{3} + small{1} = 2960 + 1881; small{2} + small{2} = 1881 x 2.
-    const result = pack(BOXES, cart({ SmallTree: 4 }));
+    const result = pack(BOXES, cart({ small_tree: 4 }));
 
     expect(boxNames(result)).toEqual(["Small Box", "Small Box"]);
     expect(result.totalCostCents).toBe(1881 * 2);
@@ -92,27 +92,27 @@ describe("packing: the worked examples", () => {
 
 describe("packing: subset closure", () => {
   it("allows a partial fill without it being listed", () => {
-    // No loadout says "1 SmallTree", but it is a subset of small{2 SmallTree}.
-    const result = pack(BOXES, cart({ SmallTree: 1 }));
+    // No loadout says "1 small_tree", but it is a subset of small{2 small_tree}.
+    const result = pack(BOXES, cart({ small_tree: 1 }));
     expect(boxNames(result)).toEqual(["Small Box"]);
   });
 
-  it("allows a single BigTree, a subset of big{2 BigTree}", () => {
-    const result = pack(BOXES, cart({ BigTree: 1 }));
+  it("allows a single big_tree, a subset of big{2 big_tree}", () => {
+    const result = pack(BOXES, cart({ big_tree: 1 }));
     expect(boxNames(result)).toEqual(["Big Box"]);
-    expect(contentsOf(result, "Big Box")[0]).toEqual(["BigTree"]);
+    expect(contentsOf(result, "Big Box")[0]).toEqual(["big_tree"]);
   });
 
   it("refuses a mix that no loadout contains", () => {
-    // big{1 BigTree + 2 SmallTree} is not a subset of any listed row, so this
+    // big{1 big_tree + 2 small_tree} is not a subset of any listed row, so this
     // cart cannot be one box even though the pieces individually fit.
-    const result = pack(BOXES, cart({ BigTree: 1, SmallTree: 2 }));
+    const result = pack(BOXES, cart({ big_tree: 1, small_tree: 2 }));
 
     expect(result.boxes).toHaveLength(2);
     for (const box of result.boxes) {
       const tags = box.contents.map((u) => u.tag);
-      const big = tags.filter((t) => t === "BigTree").length;
-      const small = tags.filter((t) => t === "SmallTree").length;
+      const big = tags.filter((t) => t === "big_tree").length;
+      const small = tags.filter((t) => t === "small_tree").length;
       expect(big === 1 && small === 2).toBe(false);
     }
   });
@@ -121,7 +121,7 @@ describe("packing: subset closure", () => {
 describe("packing: weight caps", () => {
   it("under-fills a box when the cap forces it", () => {
     const capped: BoxSpec = { ...SMALL, maxWeightLb: 5 }; // tare 1 + one 3lb tree = 4
-    const result = pack([capped], cart({ SmallTree: 2 }));
+    const result = pack([capped], cart({ small_tree: 2 }));
 
     expect(result.boxes).toHaveLength(2);
     for (const box of result.boxes) {
@@ -131,8 +131,8 @@ describe("packing: weight caps", () => {
   });
 
   it("never emits a package heavier than the cap", () => {
-    const capped: BoxSpec = { ...BIG, maxWeightLb: 8 }; // tare 2 + one 5lb BigTree = 7
-    const result = pack([capped], cart({ BigTree: 3 }));
+    const capped: BoxSpec = { ...BIG, maxWeightLb: 8 }; // tare 2 + one 5lb big_tree = 7
+    const result = pack([capped], cart({ big_tree: 3 }));
 
     expect(result.boxes).toHaveLength(3);
     for (const box of result.boxes) {
@@ -143,7 +143,7 @@ describe("packing: weight caps", () => {
 
 describe("packing: unmatched tags", () => {
   it("reports tags with no home rather than silently dropping them", () => {
-    const result = pack(BOXES, cart({ BigTree: 1, Mulch: 2 }));
+    const result = pack(BOXES, cart({ big_tree: 1, Mulch: 2 }));
 
     expect(result.unmatched.map((u) => u.tag)).toEqual(["Mulch", "Mulch"]);
     expect(boxNames(result)).toEqual(["Big Box"]);
@@ -160,7 +160,7 @@ describe("packing: unmatched tags", () => {
 
 describe("packing: cost model", () => {
   it("bills on dimensional weight when it exceeds actual", () => {
-    const result = pack(BOXES, cart({ BigTree: 2 }));
+    const result = pack(BOXES, cart({ big_tree: 2 }));
     const box = result.boxes[0]!;
 
     expect(box.weightLb).toBe(12); // 2 + 5 + 5
@@ -170,8 +170,8 @@ describe("packing: cost model", () => {
   it("honours costHintCents over the dim-weight proxy", () => {
     const hinted: BoxSpec = { ...SMALL, costHintCents: 100 };
     // The small box is now far cheaper than the proxy would suggest, so 4
-    // SmallTree should go into small boxes rather than a big one.
-    const result = pack([BIG, hinted], cart({ SmallTree: 4 }));
+    // small_tree should go into small boxes rather than a big one.
+    const result = pack([BIG, hinted], cart({ small_tree: 4 }));
 
     expect(boxNames(result)).toEqual(["Small Box", "Small Box"]);
     expect(result.totalCostCents).toBe(200);
@@ -181,14 +181,14 @@ describe("packing: cost model", () => {
 describe("packing: robustness", () => {
   it("is deterministic across repeated runs", () => {
     const runs = Array.from({ length: 5 }, () =>
-      pack(BOXES, cart({ BigTree: 3, SmallTree: 5 })),
+      pack(BOXES, cart({ big_tree: 3, small_tree: 5 })),
     );
     const first = JSON.stringify(boxNames(runs[0]!));
     for (const run of runs) expect(JSON.stringify(boxNames(run))).toBe(first);
   });
 
   it("still returns a valid packing when the node budget is exhausted", () => {
-    const result = pack(BOXES, cart({ BigTree: 8, SmallTree: 12 }), { nodeBudget: 1 });
+    const result = pack(BOXES, cart({ big_tree: 8, small_tree: 12 }), { nodeBudget: 1 });
 
     expect(result.exact).toBe(false);
     expect(result.boxes.length).toBeGreaterThan(0);
@@ -198,7 +198,7 @@ describe("packing: robustness", () => {
   });
 
   it("packs every unit exactly once", () => {
-    const result = pack(BOXES, cart({ BigTree: 4, SmallTree: 7 }));
+    const result = pack(BOXES, cart({ big_tree: 4, small_tree: 7 }));
 
     const refs = result.boxes.flatMap((b) => b.contents.map((u) => u.ref));
     expect(new Set(refs).size).toBe(refs.length);
@@ -214,7 +214,7 @@ describe("packing: robustness", () => {
 
 describe("packing: degenerate configuration", () => {
   it("treats everything as unmatched when there are no boxes", () => {
-    const result = pack([], cart({ BigTree: 2 }));
+    const result = pack([], cart({ big_tree: 2 }));
 
     expect(result.boxes).toEqual([]);
     expect(result.unmatched).toHaveLength(2);
@@ -222,7 +222,7 @@ describe("packing: degenerate configuration", () => {
 
   it("ignores a box that has no permitted combinations", () => {
     const empty: BoxSpec = { ...SMALL, id: "empty", name: "Empty Box", loadouts: [] };
-    const result = pack([empty, BIG], cart({ BigTree: 1 }));
+    const result = pack([empty, BIG], cart({ big_tree: 1 }));
 
     expect(boxNames(result)).toEqual(["Big Box"]);
   });
@@ -230,9 +230,9 @@ describe("packing: degenerate configuration", () => {
   it("ignores a loadout whose quantities are all zero", () => {
     const odd: BoxSpec = {
       ...SMALL,
-      loadouts: [{ id: "zero", items: { SmallTree: 0 } }, { id: "ok", items: { SmallTree: 2 } }],
+      loadouts: [{ id: "zero", items: { small_tree: 0 } }, { id: "ok", items: { small_tree: 2 } }],
     };
-    const result = pack([odd], cart({ SmallTree: 1 }));
+    const result = pack([odd], cart({ small_tree: 1 }));
 
     expect(result.boxes).toHaveLength(1);
     expect(result.unmatched).toEqual([]);
@@ -240,7 +240,7 @@ describe("packing: degenerate configuration", () => {
 
   it("marks items unmatched when a weight cap makes every box infeasible", () => {
     const tiny: BoxSpec = { ...BIG, maxWeightLb: 1 }; // tare alone is 2 lb
-    const result = pack([tiny], cart({ BigTree: 1 }));
+    const result = pack([tiny], cart({ big_tree: 1 }));
 
     expect(result.boxes).toEqual([]);
     expect(result.unmatched).toHaveLength(1);
@@ -250,10 +250,10 @@ describe("packing: degenerate configuration", () => {
 describe("packing: cost optimality", () => {
   it("finds the cheaper split that a greedy fill would miss", () => {
     // Greedy takes the big box first because it removes the most units, leaving
-    // one SmallTree to ride in a second big box. The optimum is big{2 BigTree}
+    // one small_tree to ride in a second big box. The optimum is big{2 big_tree}
     // plus one cheap small box.
-    const exact = pack(BOXES, cart({ BigTree: 2, SmallTree: 1 }));
-    const greedy = pack(BOXES, cart({ BigTree: 2, SmallTree: 1 }), { nodeBudget: 0 });
+    const exact = pack(BOXES, cart({ big_tree: 2, small_tree: 1 }));
+    const greedy = pack(BOXES, cart({ big_tree: 2, small_tree: 1 }), { nodeBudget: 0 });
 
     expect(exact.exact).toBe(true);
     expect(greedy.exact).toBe(false);
@@ -262,7 +262,7 @@ describe("packing: cost optimality", () => {
   });
 
   it("includes tare weight in the packed weight", () => {
-    const result = pack([SMALL], cart({ SmallTree: 2 }));
+    const result = pack([SMALL], cart({ small_tree: 2 }));
     // 1 lb tare + two 3 lb trees.
     expect(result.boxes[0]!.weightLb).toBe(7);
   });
@@ -271,13 +271,13 @@ describe("packing: cost optimality", () => {
     const cheap: BoxSpec = { ...SMALL, id: "cheap", name: "Cheap Box", costHintCents: 50 };
     const pricey: BoxSpec = { ...SMALL, id: "pricey", name: "Pricey Box", costHintCents: 5000 };
 
-    const result = pack([pricey, cheap], cart({ SmallTree: 2 }));
+    const result = pack([pricey, cheap], cart({ small_tree: 2 }));
     expect(boxNames(result)).toEqual(["Cheap Box"]);
   });
 
   it("handles a zero cost hint without dividing by it", () => {
     const free: BoxSpec = { ...SMALL, costHintCents: 0 };
-    const result = pack([free], cart({ SmallTree: 4 }));
+    const result = pack([free], cart({ small_tree: 4 }));
 
     expect(result.totalCostCents).toBe(0);
     expect(result.boxes).toHaveLength(2);
@@ -287,7 +287,7 @@ describe("packing: cost optimality", () => {
 describe("packing: scale", () => {
   it("solves a realistically large cart quickly and exactly", () => {
     const started = Date.now();
-    const result = pack(BOXES, cart({ BigTree: 6, SmallTree: 9 }));
+    const result = pack(BOXES, cart({ big_tree: 6, small_tree: 9 }));
     const elapsed = Date.now() - started;
 
     expect(result.exact).toBe(true);
@@ -297,14 +297,14 @@ describe("packing: scale", () => {
   });
 
   it("degrades gracefully rather than hanging on a very large cart", () => {
-    const result = pack(BOXES, cart({ BigTree: 40, SmallTree: 60 }));
+    const result = pack(BOXES, cart({ big_tree: 40, small_tree: 60 }));
 
     const packed = result.boxes.reduce((n, b) => n + b.contents.length, 0);
     expect(packed + result.unmatched.length).toBe(100);
   });
 
   it("never places more of a tag in a box than a combination permits", () => {
-    const result = pack(BOXES, cart({ BigTree: 5, SmallTree: 7 }));
+    const result = pack(BOXES, cart({ big_tree: 5, small_tree: 7 }));
 
     for (const box of result.boxes) {
       const counts: Record<string, number> = {};

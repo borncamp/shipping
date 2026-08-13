@@ -230,6 +230,58 @@ export async function getServices(db: D1Database, shopId: number): Promise<Servi
  * Tag precedence for products carrying more than one configured tag: the order
  * tags first appear across boxes and loadouts, both by sort_order.
  */
+export interface CachedProduct {
+  productId: string;
+  tags: string[];
+  profileName: string | null;
+}
+
+/** Active products only — drafts and archived items cannot be bought. */
+export async function getActiveProducts(
+  db: D1Database,
+  shopId: number,
+): Promise<CachedProduct[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT product_id, tags_json, profile_name FROM product_tags
+       WHERE shop_id = ? AND status = 'ACTIVE' ORDER BY product_id`,
+    )
+    .bind(shopId)
+    .all<{ product_id: string; tags_json: string; profile_name: string | null }>();
+
+  return results.map((row) => ({
+    productId: row.product_id,
+    tags: safeJson(row.tags_json) ?? [],
+    profileName: row.profile_name,
+  }));
+}
+
+export async function getShippingTags(db: D1Database, shopId: number): Promise<string[]> {
+  const { results } = await db
+    .prepare(`SELECT tag FROM shipping_tags WHERE shop_id = ? ORDER BY sort_order, tag`)
+    .bind(shopId)
+    .all<{ tag: string }>();
+  return results.map((r) => r.tag);
+}
+
+export async function setShippingTags(
+  db: D1Database,
+  shopId: number,
+  tags: string[],
+): Promise<void> {
+  const cleaned = [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
+  await db.prepare(`DELETE FROM shipping_tags WHERE shop_id = ?`).bind(shopId).run();
+  if (cleaned.length === 0) return;
+
+  await db.batch(
+    cleaned.map((tag, index) =>
+      db
+        .prepare(`INSERT INTO shipping_tags (shop_id, tag, sort_order) VALUES (?, ?, ?)`)
+        .bind(shopId, tag, index),
+    ),
+  );
+}
+
 export function tagPrecedence(boxes: BoxSpec[]): string[] {
   const seen: string[] = [];
   for (const box of boxes) {

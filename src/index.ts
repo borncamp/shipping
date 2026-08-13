@@ -194,7 +194,11 @@ app.post("/webhooks/shopify", async (c) => {
   if (!shop) return c.text("ok");
 
   try {
-    const body = JSON.parse(raw) as { id?: number; tags?: string | string[] };
+    const body = JSON.parse(raw) as {
+      id?: number;
+      tags?: string | string[];
+      status?: string;
+    };
 
     switch (topic) {
       case "products/create":
@@ -204,7 +208,15 @@ app.post("/webhooks/shopify", async (c) => {
             typeof body.tags === "string"
               ? body.tags.split(",").map((t) => t.trim()).filter(Boolean)
               : (body.tags ?? []);
-          await writeTags(c.env.DB, shop.id, [{ id: String(body.id), tags }]);
+          // Status travels on the webhook, so archiving a product drops it out
+          // of the coverage report without waiting for the next registration.
+          await writeTags(c.env.DB, shop.id, [
+            {
+              id: String(body.id),
+              tags,
+              status: typeof body.status === "string" ? body.status.toUpperCase() : undefined,
+            },
+          ]);
         }
         break;
       }

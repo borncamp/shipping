@@ -25,7 +25,7 @@ function rng(seed: number) {
   };
 }
 
-const TAGS = ["BigTree", "SmallTree", "Shrub", "Sapling"];
+const TAGS = ["big_tree", "small_tree", "big_shrub", "plug"];
 
 function randomBoxes(random: () => number): BoxSpec[] {
   const count = 1 + Math.floor(random() * 3);

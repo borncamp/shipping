@@ -17,8 +17,8 @@ beforeEach(async () => {
   http = installFetchStub();
   ({ shopId, callbackToken } = await seedShop("test-shop.myshopify.com"));
   await writeTags(env.DB, shopId, [
-    { id: "111", tags: ["BigTree"] },
-    { id: "222", tags: ["SmallTree"] },
+    { id: "111", tags: ["big_tree"] },
+    { id: "222", tags: ["small_tree"] },
   ]);
 });
 
@@ -75,7 +75,7 @@ describe("POST /carrier/rate/:token", () => {
     expect(typeof body.rates[0].total_price).toBe("string");
   });
 
-  it("packs 2 BigTree + 1 SmallTree into one big and one small box", async () => {
+  it("packs 2 big_tree + 1 small_tree into one big and one small box", async () => {
     await post(
       `/carrier/rate/${callbackToken}`,
       carrierPayload([
@@ -88,8 +88,8 @@ describe("POST /carrier/rate/:token", () => {
     const packing = JSON.parse(log.packing_json);
     expect(packing.boxes.map((b: any) => b.name).sort()).toEqual(["Big Box", "Small Box"]);
     expect(packing.boxes.find((b: any) => b.name === "Big Box").contents).toEqual([
-      "BigTree",
-      "BigTree",
+      "big_tree",
+      "big_tree",
     ]);
   });
 
@@ -304,7 +304,7 @@ describe("POST /webhooks/shopify", () => {
   it("updates cached tags from a comma-separated tag string", async () => {
     const response = await webhook("products/update", {
       id: 111,
-      tags: "SmallTree, clearance",
+      tags: "small_tree, clearance",
     });
     expect(response.status).toBe(200);
 
@@ -313,16 +313,16 @@ describe("POST /webhooks/shopify", () => {
     )
       .bind(shopId)
       .first<{ tags_json: string }>();
-    expect(JSON.parse(row!.tags_json)).toEqual(["SmallTree", "clearance"]);
+    expect(JSON.parse(row!.tags_json)).toEqual(["small_tree", "clearance"]);
   });
 
   it("accepts an array of tags too", async () => {
-    await webhook("products/create", { id: 444, tags: ["BigTree"] });
+    await webhook("products/create", { id: 444, tags: ["big_tree"] });
 
     const row = await env.DB.prepare(
       `SELECT tags_json FROM product_tags WHERE product_id = '444'`,
     ).first<{ tags_json: string }>();
-    expect(JSON.parse(row!.tags_json)).toEqual(["BigTree"]);
+    expect(JSON.parse(row!.tags_json)).toEqual(["big_tree"]);
   });
 
   it("removes cached tags on product delete", async () => {
@@ -415,7 +415,10 @@ describe("admin API", () => {
     expect(body.boxes).toHaveLength(2);
     expect(body.services).toHaveLength(4);
     expect(body.shop.callbackUrl).toContain("/carrier/rate/");
-    expect(body.knownTags).toEqual(["BigTree", "SmallTree"]);
+    // knownTags is now the seeded shipping-tag vocabulary, not just tags in use.
+    expect(body.knownTags).toEqual([
+      "big_shrub", "big_tree", "plug", "small_shrub", "small_tree",
+    ]);
     expect(body.validation.warnings).toEqual([]);
   });
 
@@ -433,7 +436,7 @@ describe("admin API", () => {
           tareWeightLb: 1,
           maxWeightLb: 150,
           costHintCents: null,
-          loadouts: [{ items: { Shrub: 3 } }],
+          loadouts: [{ items: { big_shrub: 3 } }],
         },
       ]),
     });
@@ -442,7 +445,7 @@ describe("admin API", () => {
     const body = await response.json<any>();
     expect(body.boxes).toHaveLength(1);
     expect(body.boxes[0].name).toBe("Only Box");
-    expect(body.boxes[0].loadouts[0].items).toEqual({ Shrub: 3 });
+    expect(body.boxes[0].loadouts[0].items).toEqual({ big_shrub: 3 });
   });
 
   it("rejects a box with no name or bad dimensions", async () => {
@@ -479,8 +482,8 @@ describe("admin API", () => {
           tareWeightLb: 1,
           maxWeightLb: null,
           costHintCents: null,
-          // "1 x Shrub" is already covered by "3 x Shrub".
-          loadouts: [{ items: { Shrub: 3 } }, { items: { Shrub: 1 } }],
+          // "1 x big_shrub" is already covered by "3 x big_shrub".
+          loadouts: [{ items: { big_shrub: 3 } }, { items: { big_shrub: 1 } }],
         },
       ]),
     });
@@ -561,8 +564,8 @@ describe("admin API", () => {
       "/api/admin/test-rate",
       {
         items: [
-          { tag: "BigTree", quantity: 2, weightLb: 5 },
-          { tag: "SmallTree", quantity: 1, weightLb: 3 },
+          { tag: "big_tree", quantity: 2, weightLb: 5 },
+          { tag: "small_tree", quantity: 1, weightLb: 3 },
         ],
         origin: { city: "Portland", province: "OR", postal_code: "97201", country: "US" },
         destination: { city: "Austin", province: "TX", postal_code: "78701", country: "US" },
@@ -587,7 +590,7 @@ describe("admin API", () => {
     const response = await post(
       "/api/admin/test-rate",
       {
-        items: [{ tag: "BigTree", quantity: 1, weightLb: 5 }],
+        items: [{ tag: "big_tree", quantity: 1, weightLb: 5 }],
         destination: { city: "Austin", province: "TX", postal_code: "78701", country: "US" },
       },
       { Cookie: cookie },
@@ -631,6 +634,16 @@ describe("admin API", () => {
       WebhookSubscriptionCreate: {
         webhookSubscriptionCreate: { webhookSubscription: { id: "gid://w" }, userErrors: [] },
       },
+      ProfileItems: {
+        deliveryProfiles: {
+          nodes: [
+            {
+              name: "General profile",
+              profileItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            },
+          ],
+        },
+      },
       AllProducts: {
         products: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       },
@@ -646,7 +659,8 @@ describe("admin API", () => {
     // Default must not touch the shipping profile: registering is safe to run
     // against a live store that is still using its previous rate app.
     expect(body.profileAttached).toBe(false);
-    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfiles")).toBe(false);
+    // Reads the profiles to report accurately, but never mutates them.
+    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfileUpdate")).toBe(false);
     expect(body.manualSteps[0]).toMatch(/NOT live at checkout/);
   });
 
@@ -690,6 +704,16 @@ describe("admin API", () => {
       WebhookSubscriptionCreate: {
         webhookSubscriptionCreate: { webhookSubscription: { id: "gid://w" }, userErrors: [] },
       },
+      ProfileItems: {
+        deliveryProfiles: {
+          nodes: [
+            {
+              name: "General profile",
+              profileItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+            },
+          ],
+        },
+      },
       AllProducts: {
         products: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
       },
@@ -730,5 +754,39 @@ describe("admin API", () => {
     const cookie = await login();
     const response = await post("/api/admin/logout", {}, { Cookie: cookie });
     expect(response.headers.get("Set-Cookie")).toContain("Max-Age=0");
+  });
+});
+
+describe("product webhooks: status", () => {
+  it("records product status so archived items leave the coverage report", async () => {
+    const secret = "test-webhook-secret";
+    const raw = JSON.stringify({ id: 111, tags: "big_tree", status: "archived" });
+    await post("/webhooks/shopify", raw, {
+      "X-Shopify-Topic": "products/update",
+      "X-Shopify-Shop-Domain": "test-shop.myshopify.com",
+      "X-Shopify-Hmac-Sha256": await shopifyHmac(raw, secret),
+    });
+
+    const row = await env.DB.prepare(
+      `SELECT status FROM product_tags WHERE shop_id = ? AND product_id = '111'`,
+    )
+      .bind(shopId)
+      .first<{ status: string }>();
+    expect(row!.status).toBe("ARCHIVED");
+  });
+
+  it("defaults to ACTIVE when the payload omits status", async () => {
+    const secret = "test-webhook-secret";
+    const raw = JSON.stringify({ id: 222, tags: "small_tree" });
+    await post("/webhooks/shopify", raw, {
+      "X-Shopify-Topic": "products/create",
+      "X-Shopify-Shop-Domain": "test-shop.myshopify.com",
+      "X-Shopify-Hmac-Sha256": await shopifyHmac(raw, secret),
+    });
+
+    const row = await env.DB.prepare(
+      `SELECT status FROM product_tags WHERE product_id = '222'`,
+    ).first<{ status: string }>();
+    expect(row!.status).toBe("ACTIVE");
   });
 });

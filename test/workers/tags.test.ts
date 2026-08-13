@@ -33,41 +33,41 @@ function stubClient(tagsById: Record<string, string[]>): AdminClient & { calls: 
 
 describe("resolveProductTags", () => {
   it("serves from cache without calling the Admin API", async () => {
-    await writeTags(env.DB, shopId, [{ id: "111", tags: ["BigTree"] }]);
+    await writeTags(env.DB, shopId, [{ id: "111", tags: ["big_tree"] }]);
     const client = stubClient({});
 
     const resolved = await resolveProductTags(env.DB, shopId, ["111"], client);
 
-    expect(resolved.get("111")).toEqual(["BigTree"]);
+    expect(resolved.get("111")).toEqual(["big_tree"]);
     expect(client.calls).toBe(0);
   });
 
   it("falls back to a live lookup on cache miss and writes through", async () => {
-    const client = stubClient({ "222": ["SmallTree", "sale"] });
+    const client = stubClient({ "222": ["small_tree", "sale"] });
 
     const resolved = await resolveProductTags(env.DB, shopId, ["222"], client);
-    expect(resolved.get("222")).toEqual(["SmallTree", "sale"]);
+    expect(resolved.get("222")).toEqual(["small_tree", "sale"]);
     expect(client.calls).toBe(1);
 
     // Second call is served from the cache written by the first.
     const again = await resolveProductTags(env.DB, shopId, ["222"], client);
-    expect(again.get("222")).toEqual(["SmallTree", "sale"]);
+    expect(again.get("222")).toEqual(["small_tree", "sale"]);
     expect(client.calls).toBe(1);
   });
 
   it("looks up only the missing ids in a mixed batch", async () => {
-    await writeTags(env.DB, shopId, [{ id: "111", tags: ["BigTree"] }]);
-    const client = stubClient({ "222": ["SmallTree"] });
+    await writeTags(env.DB, shopId, [{ id: "111", tags: ["big_tree"] }]);
+    const client = stubClient({ "222": ["small_tree"] });
 
     const resolved = await resolveProductTags(env.DB, shopId, ["111", "222"], client);
 
-    expect(resolved.get("111")).toEqual(["BigTree"]);
-    expect(resolved.get("222")).toEqual(["SmallTree"]);
+    expect(resolved.get("111")).toEqual(["big_tree"]);
+    expect(resolved.get("222")).toEqual(["small_tree"]);
     expect(client.calls).toBe(1);
   });
 
   it("deduplicates repeated ids", async () => {
-    const client = stubClient({ "222": ["SmallTree"] });
+    const client = stubClient({ "222": ["small_tree"] });
     const resolved = await resolveProductTags(env.DB, shopId, ["222", "222", "222"], client);
 
     expect(resolved.size).toBe(1);
@@ -93,7 +93,7 @@ describe("resolveProductTags", () => {
 
   it("keeps caches separate between shops", async () => {
     const other = await seedShop("other.myshopify.com");
-    await writeTags(env.DB, shopId, [{ id: "111", tags: ["BigTree"] }]);
+    await writeTags(env.DB, shopId, [{ id: "111", tags: ["big_tree"] }]);
 
     const resolved = await resolveProductTags(env.DB, other.shopId, ["111"], null);
     expect(resolved.size).toBe(0);
@@ -114,8 +114,8 @@ describe("resolveProductTags", () => {
 
 describe("writeTags", () => {
   it("upserts rather than duplicating", async () => {
-    await writeTags(env.DB, shopId, [{ id: "111", tags: ["BigTree"] }]);
-    await writeTags(env.DB, shopId, [{ id: "111", tags: ["SmallTree"] }]);
+    await writeTags(env.DB, shopId, [{ id: "111", tags: ["big_tree"] }]);
+    await writeTags(env.DB, shopId, [{ id: "111", tags: ["small_tree"] }]);
 
     const rows = await env.DB.prepare(
       `SELECT tags_json FROM product_tags WHERE shop_id = ? AND product_id = '111'`,
@@ -124,13 +124,13 @@ describe("writeTags", () => {
       .all<{ tags_json: string }>();
 
     expect(rows.results).toHaveLength(1);
-    expect(JSON.parse(rows.results[0]!.tags_json)).toEqual(["SmallTree"]);
+    expect(JSON.parse(rows.results[0]!.tags_json)).toEqual(["small_tree"]);
   });
 
   it("handles a batch larger than one chunk", async () => {
     const entries = Array.from({ length: 120 }, (_, i) => ({
       id: String(i),
-      tags: ["SmallTree"],
+      tags: ["small_tree"],
     }));
     await writeTags(env.DB, shopId, entries);
 
@@ -155,7 +155,7 @@ describe("writeTags", () => {
 
 describe("deleteTags", () => {
   it("removes a cached product", async () => {
-    await writeTags(env.DB, shopId, [{ id: "111", tags: ["BigTree"] }]);
+    await writeTags(env.DB, shopId, [{ id: "111", tags: ["big_tree"] }]);
     await deleteTags(env.DB, shopId, "111");
 
     expect((await resolveProductTags(env.DB, shopId, ["111"], null)).size).toBe(0);

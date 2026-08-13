@@ -5,8 +5,8 @@ import { DEFAULT_ENABLED_SERVICES, upsServiceName } from "../ups/services.js";
  * the merchant's real boxes -- it exists so the admin UI opens onto something
  * concrete and the Test Rate screen works immediately.
  *
- *   permit_in_big_box(2 BigTree, 3 SmallTree, 1 BigTree + 1 SmallTree)
- *   permit_in_small_box(2 SmallTree)
+ *   permit_in_big_box(2 big_tree, 3 small_tree, 1 big_tree + 1 small_tree)
+ *   permit_in_small_box(2 small_tree)
  */
 const EXAMPLE_BOXES = [
   {
@@ -16,7 +16,7 @@ const EXAMPLE_BOXES = [
     heightIn: 6,
     tareWeightLb: 2,
     maxWeightLb: 150,
-    loadouts: [{ BigTree: 2 }, { SmallTree: 3 }, { BigTree: 1, SmallTree: 1 }],
+    loadouts: [{ big_tree: 2 }, { small_tree: 3 }, { big_tree: 1, small_tree: 1 }],
   },
   {
     name: "Small Box",
@@ -25,8 +25,21 @@ const EXAMPLE_BOXES = [
     heightIn: 8,
     tareWeightLb: 1,
     maxWeightLb: 150,
-    loadouts: [{ SmallTree: 2 }],
+    loadouts: [{ small_tree: 2 }],
   },
+];
+
+/**
+ * Starting shipping-tag vocabulary. Seeded so box rules can be built before any
+ * product carries these tags -- otherwise the picker has nothing to offer and
+ * setup deadlocks.
+ */
+export const DEFAULT_SHIPPING_TAGS = [
+  "big_tree",
+  "small_tree",
+  "big_shrub",
+  "small_shrub",
+  "plug",
 ];
 
 export async function ensureShop(
@@ -60,6 +73,16 @@ export async function seedDefaults(db: D1Database, shopId: number): Promise<void
     .prepare(`INSERT OR IGNORE INTO settings (shop_id) VALUES (?)`)
     .bind(shopId)
     .run();
+
+  await db.batch(
+    DEFAULT_SHIPPING_TAGS.map((tag, index) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO shipping_tags (shop_id, tag, sort_order) VALUES (?, ?, ?)`,
+        )
+        .bind(shopId, tag, index),
+    ),
+  );
 
   const services = DEFAULT_ENABLED_SERVICES.map((code, index) =>
     db

@@ -91,12 +91,22 @@ function defaultGraphQL(): FetchStub["graphql"] {
     WebhookSubscriptionCreate: {
       webhookSubscriptionCreate: { webhookSubscription: { id: "gid://x" }, userErrors: [] },
     },
+    ProfileItems: {
+      deliveryProfiles: {
+        nodes: [
+          {
+            name: "General profile",
+            profileItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        ],
+      },
+    },
     AllProducts: {
       products: {
         pageInfo: { hasNextPage: false, endCursor: null },
         nodes: [
-          { id: "gid://shopify/Product/111", tags: ["BigTree"] },
-          { id: "gid://shopify/Product/222", tags: ["SmallTree", "sale"] },
+          { id: "gid://shopify/Product/111", tags: ["big_tree"] },
+          { id: "gid://shopify/Product/222", tags: ["small_tree", "sale"] },
         ],
       },
     },
@@ -187,7 +197,7 @@ describe("register: fresh install", () => {
     ).all<{ product_id: string; tags_json: string }>();
 
     expect(rows.results.map((r) => r.product_id)).toEqual(["111", "222"]);
-    expect(JSON.parse(rows.results[0]!.tags_json)).toEqual(["BigTree"]);
+    expect(JSON.parse(rows.results[0]!.tags_json)).toEqual(["big_tree"]);
   });
 
   it("seeds default boxes and services as part of install", async () => {
@@ -220,11 +230,11 @@ describe("register: does not touch live checkout by default", () => {
 
     expect(result.profileAttached).toBe(false);
     expect(result.zonesAttached).toBe(0);
+    // Reading the profiles is fine and expected -- that is how it reports
+    // whether rates are already live. Mutating them is what must not happen.
     expect(
       http.graphqlCalls.some((c) => c.operation === "DeliveryProfileUpdate"),
     ).toBe(false);
-    // It should not even look at the profiles.
-    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfiles")).toBe(false);
   });
 
   it("says plainly that rates are not live yet, and how to go live", async () => {
@@ -235,6 +245,54 @@ describe("register: does not touch live checkout by default", () => {
     expect(result.manualSteps[0]).toContain("--attach");
     // Warn about the double-rates trap when cutting over from another app.
     expect(result.manualSteps[0]).toMatch(/customers will see both/);
+  });
+
+  it("reports the truth when already attached from an earlier run", async () => {
+    // Claiming "not live" while the rate is in fact live at checkout would send
+    // someone debugging entirely the wrong thing.
+    http.graphql.DeliveryProfiles = {
+      deliveryProfiles: {
+        nodes: [
+          {
+            id: "gid://shopify/DeliveryProfile/1",
+            name: "woody",
+            default: true,
+            profileLocationGroups: [
+              {
+                locationGroup: { id: "gid://lg/1" },
+                locationGroupZones: {
+                  nodes: [
+                    {
+                      zone: { id: "gid://z/1", name: "US" },
+                      methodDefinitions: {
+                        nodes: [
+                          {
+                            id: "gid://md/1",
+                            rateProvider: {
+                              __typename: "DeliveryParticipant",
+                              carrierService: { id: CARRIER_GID },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const result = await runWithoutAttach();
+
+    expect(result.profileAttached).toBe(true);
+    expect(result.profilesAttached).toEqual(["woody"]);
+    expect(result.manualSteps[0]).toMatch(/Already live at checkout on: woody/);
+    expect(result.manualSteps[0]).not.toMatch(/NOT live/);
+    // Still must not have modified anything.
+    expect(http.graphqlCalls.some((c) => c.operation === "DeliveryProfileUpdate")).toBe(false);
   });
 });
 
@@ -567,8 +625,8 @@ describe("register: tag backfill paging", () => {
         products: {
           pageInfo: { hasNextPage: page < 3, endCursor: `cursor-${page}` },
           nodes: [
-            { id: `gid://shopify/Product/${page}0`, tags: ["BigTree"] },
-            { id: `gid://shopify/Product/${page}1`, tags: ["SmallTree"] },
+            { id: `gid://shopify/Product/${page}0`, tags: ["big_tree"] },
+            { id: `gid://shopify/Product/${page}1`, tags: ["small_tree"] },
           ],
         },
       };
