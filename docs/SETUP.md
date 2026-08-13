@@ -90,8 +90,14 @@ year. A card on file is not required for the free plan.
    password-protected page, not an App Bridge app. If it's embedded, Shopify
    frames it and expects session tokens, and the page breaks.
 
-4. **Install the app on your store.** Client credentials only works for a store
-   the app is actually installed on.
+4. **Install the app on your store.** From the app, select **Home** in the left
+   panel, scroll down, and choose **Install app**, then pick your store.
+
+   Client credentials only works on a store the app is actually installed on — an
+   uninstalled app returns `400 Oauth error app_not_installed`, even though the
+   credentials themselves are valid.
+
+   There is no "Distribution" step to complete for a single store you own.
 
 5. From the app's **client credentials** settings, copy:
    - **Client ID** → `SHOPIFY_CLIENT_ID`
@@ -194,10 +200,60 @@ Do this for each shipping zone that should offer UPS.
 
 ---
 
-## 8. Enter your real boxes
+## 8. Tag your products
 
 Open `https://<your-worker>.workers.dev/admin/` and sign in with
 `ADMIN_PASSWORD`.
+
+Packing rules key off **Shopify product tags**. The shipped vocabulary is:
+
+```
+big_tree   small_tree   big_shrub   small_shrub   plug
+```
+
+Add or remove entries under **Shipping tags** on the Boxes tab. The convention is
+snake_case; matching is case-insensitive but otherwise exact, so `big_tree` does
+**not** match a legacy `bigtree` tag.
+
+Tag every product you sell with exactly one of these, in Shopify. The bulk editor
+on the products list handles this in one pass.
+
+### Why tags and not shipping profiles
+
+Shopify splits a cart by delivery profile and **sums the charges**, sending one
+rate request per profile. Two products in different profiles therefore get two
+separate shipping charges and can never share a box. So profiles are a *routing*
+mechanism — they decide which calculator is asked and where charges split — and
+cannot express "this is a shrub, that is a tree" *within* one request.
+
+That is also why ASR kept its own product groups on top of Shopify's profiles.
+Same two layers, same reason. Splitting a profile by size would double-charge
+anyone ordering a shrub alongside a tree.
+
+---
+
+## 9. Check coverage
+
+The **Coverage** tab lists every **active** product that matches no rule. Those
+products don't error — they fall through to the "items with no configured tag"
+behaviour on Settings and ship in the wrong box at the wrong price, silently.
+Drafts and archived products are excluded.
+
+It also shows a per-tag census (`big_tree — 29 products`), which doubles as a
+progress bar while retagging, and groups uncovered products by delivery profile so
+you can see which gaps matter.
+
+Run it after any bulk retag. Refresh the underlying cache first with:
+
+```bash
+./deploy.sh register
+```
+
+Aim for zero uncovered before going live.
+
+---
+
+## 10. Enter your real boxes
 
 The **Boxes** tab ships with a worked example, not your boxes. Replace it.
 
@@ -206,24 +262,26 @@ max weight, then list the **permitted combinations** — the maximal loads:
 
 ```
 BIG BOX  95 x 6 x 6            SMALL BOX  30 x 8 x 8
-  2 x BigTree                    2 x SmallTree
-  3 x SmallTree
-  1 x BigTree + 1 x SmallTree
+  2 x big_tree                   2 x small_tree
+  3 x small_tree
+  1 x big_tree + 1 x small_tree
 ```
 
 Two rules to keep in mind:
 
-- **Subsets are automatic.** Listing `3 x SmallTree` also permits 1 or 2 of them.
+- **Subsets are automatic.** Listing `3 x small_tree` also permits 1 or 2 of them.
   Never list partial fills.
-- **Mixes are not inferred.** `1 x BigTree + 2 x SmallTree` is only legal if some
+- **Mixes are not inferred.** `1 x big_tree + 2 x small_tree` is only legal if some
   row contains it. If you want a mix, list it.
 
-The tags must match your Shopify product tags exactly (matching is
-case-insensitive). The admin UI warns about redundant rows and tags with no home.
+Tags are chosen from a dropdown of your configured vocabulary, with the number of
+active products carrying each one. A tag showing `0` means nothing is tagged yet,
+so rules using it will never fire — the admin warns about this, and about
+redundant rows.
 
 ---
 
-## 9. Sanity-check the packing
+## 11. Sanity-check the packing
 
 On the **Test Rate** tab, build a few carts and confirm the box breakdown is what
 you'd actually pack by hand. Do this *before* worrying about prices — a wrong box
@@ -234,7 +292,7 @@ a smaller box rather than a second big one.
 
 ---
 
-## 10. Calibrate the prices
+## 12. Calibrate the prices
 
 **Make sure the Settings tab shows UPS environment = Production** (it is the
 default; you only need to check if someone changed it). The CIE test
@@ -257,26 +315,46 @@ Use **Handling fee** (Settings) if you want to add packaging cost on top, and
 
 ---
 
-## 11. Test at real checkout
+## 13. Test at real checkout, invisibly
 
-Add a real tagged product to the cart and go to checkout.
+Set **Rate visibility** on the Settings tab to **Test**, with a keyword (default
+`Biggles McGoo`). In Test mode the app returns rates **only** when that keyword
+appears in the destination name, company, or street address. Every other shopper
+sees exactly what they saw before, so you can test on a live store.
+
+Then add a real tagged product to the cart, check out using the keyword as the
+name, and compare against ASR's rate on the same screen.
 
 > **Shopify caches identical rate requests for 15 minutes.** Change the cart or
-> destination between attempts, or you'll be staring at a stale answer and think
+> the address between attempts, or you'll be staring at a stale answer and think
 > nothing changed.
 
-Cross-check against ASR's number for the same cart.
+The keyword is matched against several address fields because Shopify does not
+always populate `name` on a rate request.
 
 Then drill the failure path: set `upsEnv` to a broken value or block UPS, and
 confirm you get the flat fallback estimate rather than an empty checkout.
 
 ---
 
-## 12. Cut over
+## 14. Cut over
 
-Keep ASR installed and running in parallel until you're happy with a week or so
-of quotes in the Logs tab. When you're confident, remove the ASR rate from your
-shipping profile, then uninstall it.
+Keep ASR running in parallel until you're happy with a week or so of quotes in the
+Logs tab. When you're confident:
+
+1. Set **Rate visibility** to **Live** on the Settings tab.
+2. Remove the ASR rate from each shipping profile **in the same sitting**.
+
+Order matters: attaching adds rates *alongside* existing ones rather than
+replacing them, so between those two steps shoppers see both sets and pick the
+cheaper. Don't leave that window open.
+
+### The kill switch
+
+If anything looks wrong at any point, set **Rate visibility** to **Disabled**.
+The app then returns nothing and Shopify falls straight back to your store's own
+rates. No redeploy, no Shopify admin surgery. Disabled beats everything, including
+the test keyword.
 
 ---
 
@@ -286,12 +364,20 @@ shipping profile, then uninstall it.
 
 In order of likelihood:
 
-1. **The carrier service isn't attached to your shipping profile.** See step 7.
-2. **You're seeing the 15-minute cache.** Vary the cart or address.
-3. **Carrier-calculated shipping isn't on the plan.** See step 1.
-4. The destination isn't inside any shipping zone that has the rate attached.
-5. Every cart item is untagged and `unmatchedTagBehavior` is `error`. Check the
-   Logs tab.
+1. **Rate visibility is Disabled or Test.** Check the Settings tab first — in Test
+   mode only addresses containing the keyword get rates. This is the most common
+   cause by far, because it's deliberate.
+2. **The carrier service isn't attached to your shipping profile.** Run
+   `./deploy.sh register` — it now reports which profiles are attached rather than
+   guessing. If the list is empty, `./deploy.sh register --attach`.
+3. **It's attached to some profiles but not the one your product is in.** Shopify
+   picks the profile from the cart's products, so a rate on the General profile is
+   never consulted for a product living in `plugs`. `--attach` covers all profiles.
+4. **You're seeing the 15-minute cache.** Vary the cart or address.
+5. **Carrier-calculated shipping isn't on the plan.** See step 1.
+6. The destination isn't inside any shipping zone that has the rate attached.
+7. Every cart item is untagged and `unmatchedTagBehavior` is `error`. Check the
+   **Coverage** tab.
 
 Shopify falls back to your static rates when our endpoint errors, so "the old
 prices appear" usually means our endpoint returned nothing.
@@ -301,6 +387,26 @@ prices appear" usually means our endpoint returned nothing.
 Check the **Logs** tab for that request. It records the packing, the raw UPS
 response, and the final prices, so you can tell whether the problem is the box
 count (fix step 8) or the price (fix step 10).
+
+### A product is shipping in the wrong box
+
+Check the **Coverage** tab. If the product is listed as uncovered, no rule matched
+it and it took the `unmatchedTagBehavior` path — almost always a missing or
+misspelled tag. Remember `bigtree` does not match a `big_tree` rule.
+
+If it *is* covered, the tag matched but the box rules are wrong: use **Test Rate**
+with that tag to see which combination the packer chose.
+
+### Coverage says 0 products for a tag I've definitely applied
+
+The report reads a local cache, not Shopify live. Refresh it:
+
+```bash
+./deploy.sh register
+```
+
+Tag edits arrive by webhook and are usually current, but a bulk edit through the
+Shopify admin can outrun them.
 
 ### Product tags aren't picked up
 

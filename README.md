@@ -7,19 +7,21 @@ Runs on Cloudflare Workers + D1. Scale-to-zero, no cold start, free tier.
 
 ## How packing works
 
-Each box carries a list of **permitted combinations**:
+Products are classified by **Shopify tag** (`big_tree`, `small_tree`, `big_shrub`,
+`small_shrub`, `plug` by default). Each box carries a list of **permitted
+combinations**:
 
 ```
 BIG BOX  95 x 6 x 6            SMALL BOX  30 x 8 x 8
-  2 x BigTree                    2 x SmallTree
-  3 x SmallTree
-  1 x BigTree + 1 x SmallTree
+  2 x big_tree                   2 x small_tree
+  3 x small_tree
+  1 x big_tree + 1 x small_tree
 ```
 
 Rows are **maximal**, and any subset of a row is automatically allowed — so you
 never enumerate partial fills. The flip side: a mix is only legal if some row
-actually contains it. Listing `3 x SmallTree` and `1 x BigTree + 1 x SmallTree`
-does **not** permit `1 x BigTree + 2 x SmallTree`.
+actually contains it. Listing `3 x small_tree` and `1 x big_tree + 1 x small_tree`
+does **not** permit `1 x big_tree + 2 x small_tree`.
 
 Given a cart, the packer enumerates every valid way to cover it and picks the
 lowest-cost one, so leftovers spill into a *smaller* box rather than another big
@@ -27,13 +29,39 @@ one:
 
 | Cart | Result |
 |---|---|
-| 1 BigTree + 1 SmallTree | 1 big box |
-| 2 BigTree + 1 SmallTree | 1 big box + 1 small box |
-| 4 SmallTree | 2 small boxes |
+| 1 big_tree + 1 small_tree | 1 big box |
+| 2 big_tree + 1 small_tree | 1 big box + 1 small box |
+| 4 small_tree | 2 small boxes |
 
 Cost is proxied by `max(actual weight, dimensional weight)` plus a per-box
 penalty, because that is what UPS bills. Override it per box with a cost hint
 when the proxy ranks your boxes badly.
+
+### Why tags rather than shipping profiles
+
+Shopify splits a cart by delivery profile and **sums the charges**, sending one
+rate request per profile. Items in different profiles therefore get separate
+charges and can never share a box. Profiles are a *routing* mechanism — which
+calculator is asked, where charges split — so they can't express "shrub vs tree"
+*within* one request. Tags do that. Both layers are load-bearing; this is the same
+reason ASR kept its own product groups on top of Shopify's profiles.
+
+### Rate visibility
+
+A three-state control on the Settings tab decides who sees our rates:
+
+| Mode | Effect |
+|---|---|
+| **Disabled** | Return nothing. Shopify falls back to your store's rates — a one-click kill switch, no redeploy |
+| **Test** | Return rates only when a keyword appears in the destination address, so you can test on a live store invisibly |
+| **Live** | Return rates to everyone |
+
+### Coverage
+
+Tag-based classification fails silently: an untagged product doesn't error, it
+quietly takes the unmatched-tag path and ships in the wrong box. The **Coverage**
+tab lists every active product matching no rule, grouped by delivery profile, with
+a per-tag census. Run it after any retagging.
 
 ## Pricing
 
@@ -75,22 +103,36 @@ Then open `https://<your-worker>.workers.dev/admin/` and configure your boxes.
 or Grow with annual billing). If it isn't, `carrierServiceCreate` fails and
 `register` says so explicitly.
 
-**As of API 2026-10 a new carrier service is not auto-added to your shipping
-profile.** `register` attaches it and verifies; if that fails it prints the exact
-admin path to do it by hand. Rates silently never appear at checkout otherwise —
-check this first if nothing shows up.
+**`register` does not change your checkout.** It creates the carrier service,
+subscribes webhooks and refreshes the product cache — all invisible to customers,
+so it's safe to run against a live store still using another rate app. Making
+rates appear is a separate, explicit step:
+
+```bash
+./deploy.sh register --attach   # attaches to EVERY delivery profile
+```
+
+Attaching adds your rates *alongside* existing ones rather than replacing them, so
+remove the old app's rate at the same time or shoppers will see both. Pair it with
+**Test** rate visibility to attach safely and stay invisible until you're ready.
+
+Since API 2026-10 a carrier service is never auto-added to a shipping profile, so
+without `--attach` Shopify simply never asks us for rates. `register` reports
+which profiles are currently attached, so you can always tell.
 
 ## Commands
 
 ```bash
 ./deploy.sh status      # what's done, what isn't
 ./deploy.sh             # routine deploy (migrations + worker)
+./deploy.sh register    # refresh carrier service, webhooks, product cache
+./deploy.sh register --attach   # make rates live at checkout (all profiles)
 ./deploy.sh secrets     # re-push secrets after rotating a key
 ./deploy.sh migrate     # apply pending migrations
 ./deploy.sh dev         # run locally against a local D1
 ./deploy.sh logs        # tail production logs
 
-npm test                # all 243 tests
+npm test                # all 303 tests
 npm run test:unit       # pure logic only, ~1s
 npm run test:workers    # D1-backed integration, runs in workerd
 npm run typecheck
@@ -106,7 +148,7 @@ src/packing/    pure packing engine — no I/O, fully unit-tested
 src/ups/        OAuth, Rating API request building and response parsing
 src/shopify/    admin GraphQL client, tag cache, webhooks, registration
 src/carrier/    the quote pipeline (packing -> UPS -> pricing -> fallback)
-src/admin/      session auth and the config JSON API
+src/admin/      session auth, config JSON API, coverage report
 public/         the admin UI, a single self-contained HTML file
 ```
 

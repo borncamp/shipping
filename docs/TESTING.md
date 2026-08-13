@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test              # everything (243 tests)
+npm test              # everything (303 tests)
 npm run test:unit     # pure logic only, ~1s
 npm run test:workers  # D1-backed, runs in workerd
 npm run test:watch
@@ -31,6 +31,7 @@ src/admin/auth.test.ts            session signing, expiry, cookies
 src/shopify/admin.test.ts         GraphQL client error handling
 src/shopify/webhooks.test.ts      HMAC verification
 src/shopify/tags.test.ts          tag matching and precedence
+src/carrier/test-mode.test.ts     the Test-mode keyword canary
 
 test/workers/register.test.ts     install flow — carrier service, profile, webhooks, backfill
 test/workers/routes.test.ts       every HTTP route, including auth failures and latency
@@ -39,6 +40,8 @@ test/workers/oauth.test.ts        token caching, expiry margin, failure handling
 test/workers/repo.test.ts         config round-trips
 test/workers/tags.test.ts         tag cache and live-lookup fallback
 test/workers/cache.test.ts        TTL cache
+test/workers/coverage.test.ts     coverage report + shipping-tag vocabulary
+test/workers/shopify-auth.test.ts client credentials grant, token caching
 test/workers/helpers.ts           schema reset, seeding, payload builders
 test/workers/fetch-stub.ts        per-test control of outbound HTTP
 ```
@@ -49,7 +52,7 @@ test/workers/fetch-stub.ts        per-test control of outbound HTTP
 ## What the tests are actually protecting
 
 **Packing correctness.** The example tests pin the behaviour we designed for:
-`2 BigTree + 1 SmallTree` must come out as one big **plus one small**, not two
+`2 big_tree + 1 small_tree` must come out as one big **plus one small**, not two
 bigs. On top of that, `invariants.test.ts` runs ~1,000 randomised box tables and
 carts through nine properties that must hold for every input — conservation (no
 unit lost or duplicated), legality (contents are a subset of some permitted
@@ -74,6 +77,16 @@ customer still gets a usable answer.
 **The security surface.** Wrong password, forged session cookie, expired session,
 unknown callback token, bad webhook HMAC, malformed bodies.
 
+**Rate visibility.** Disabled returns nothing even for the test keyword — a kill
+switch you can accidentally bypass is not a kill switch. Test mode returns nothing
+for an ordinary shopper and, importantly, spends no UPS call on them.
+
+**Coverage honesty.** The report resolves products with the same `matchTag` and
+`tagPrecedence` the live rate path uses, and a test asserts a legacy `bigtree` tag
+does **not** satisfy a `big_tree` rule. That is the entire premise of the
+snake_case migration, and it would be easy to "helpfully" break later by adding
+fuzzy matching.
+
 ## A bug these tests caught
 
 The randomised invariant suite found a real optimality bug the example tests
@@ -81,10 +94,10 @@ missed. `enumerateSubsets` used to discard any box fill that another feasible
 fill dominated, on the reasoning that under-filling a box is never worthwhile —
 leftovers just need another box anyway.
 
-That reasoning is wrong. Given loadouts `{BigTree:2, SmallTree:3}` and
-`{BigTree:1, Sapling:2}`, the only home for a Sapling also takes a BigTree.
-Forcing that box to fill maximally stranded BigTrees that belonged in the
-SmallTree box, and the "exact" search returned a packing **more expensive than
+That reasoning is wrong. Given loadouts `{big_tree:2, small_tree:3}` and
+`{big_tree:1, plug:2}`, the only home for a plug also takes a big_tree. Forcing
+that box to fill maximally stranded big_trees that belonged in the small_tree
+box, and the "exact" search returned a packing **more expensive than
 plain greedy**. Filling a box to its limit can consume an item that is worth more
 somewhere else, so every under-fill has to stay on the table and the cost search
 decides.
@@ -97,9 +110,11 @@ all season without ever throwing an error.
 
 ## Conventions worth keeping
 
-**The schema under test is the real migration.** `helpers.ts` imports
-`migrations/0001_init.sql` directly, so schema drift breaks tests instead of
-hiding behind a stale fixture.
+**The schema under test is the real migrations.** `helpers.ts` globs
+`migrations/*.sql` and applies them in order, so schema drift breaks tests instead
+of hiding behind a stale fixture, and a new migration is picked up automatically.
+An explicit list would rot the moment someone forgot to add to it — which nearly
+happened when migration 0002 was added.
 
 **Each workers test file gets isolated storage**, and `resetDatabase()` runs in
 `beforeEach`.
