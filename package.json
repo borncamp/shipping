@@ -1,0 +1,10 @@
+{
+  "name": "commerce",
+  "private": true,
+  "description": "Self-hostable commerce engine. See CLAUDE.md and docs/roadmap.md.",
+  "scripts": {
+    "check": "bash scripts/check.sh",
+    "guard:test": "bash .claude/guard.test.sh",
+    "shipping": "npm --prefix apps/shipping-calc run"
+  }
+}

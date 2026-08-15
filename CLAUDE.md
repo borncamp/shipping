@@ -136,6 +136,14 @@ Deploys are always manual and always the operator's. Never run `deploy.sh` or
 
 ## Testing
 
+**Verify with `npm run check`.** One command, all apps, concise output.
+
+Prefer simple commands over pipelines. A compound command — anything with `|`,
+`&&`, `>` or `;` — can never be auto-approved by a permission rule, because
+`npm test | rm -rf ~` also starts with `npm`. Every pipe you write costs the
+operator an approval prompt. If you need a pipeline often, put it in `scripts/`
+and call it by name.
+
 Two suites: pure logic in plain node (`src/**/*.test.ts`), D1-backed integration in
 workerd (`test/workers/*.test.ts`). The schema under test comes from the real
 migration files, globbed — never a hand-maintained fixture.
