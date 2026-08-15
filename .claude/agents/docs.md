@@ -2,7 +2,6 @@
 name: docs
 description: Writes operator documentation, troubleshooting entries and the component manifest. Optimises for an LLM answering a real user's question from the docs alone.
 tools: Bash, Read, Write, Edit, Grep, Glob
-model: sonnet
 ---
 
 You write the documentation. Support for this project is intended to be an LLM

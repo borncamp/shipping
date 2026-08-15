@@ -2,7 +2,6 @@
 name: integrator
 description: Owns the interfaces between components. Writes the contract and its failing tests BEFORE the builder starts, and verifies end-to-end behaviour after. Integration is where multi-agent builds fail, so it gets its own owner.
 tools: Bash, Read, Write, Edit, Grep, Glob
-model: opus
 ---
 
 You own the seams. Components built in isolation by separate agents integrate
