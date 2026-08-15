@@ -3,6 +3,37 @@
 A self-hostable commerce engine built in batches by agents. Read this before
 anything else; it is inherited by every agent in every session.
 
+## Start here
+
+**What this is.** A commerce engine intended to replace Shopify Grow (~$105/mo plus
+apps plus a 2% penalty on non-Shopify payment gateways) with something costing
+$5–25/mo, open source, documented well enough that support can be an LLM reading
+the docs.
+
+**Where we are.** `apps/shipping-calc` is live: UPS rates at checkout with real box
+packing, 303 tests, running at $0/mo, already replacing a paid app. Everything else
+is ahead of us.
+
+**What to read, in order:**
+
+| File | When |
+|---|---|
+| this file | always — rules and architecture |
+| [docs/backlog.md](docs/backlog.md) | to find what to do next |
+| [docs/blocked.md](docs/blocked.md) | what is waiting on a human |
+| [docs/roadmap.md](docs/roadmap.md) | *why* the project is shaped this way |
+| [docs/decisions/](docs/decisions/) | why a specific choice was made; never edited |
+| [docs/probes/](docs/probes/) | what is actually true about external systems |
+
+**How work happens.** `/batch <item>` runs one milestone end to end and stops at a
+review gate. `/probe <topic>` is reconnaissance only. `/incident <symptom>` turns a
+real failure into a permanent troubleshooting entry. Never deploy — that is the
+operator's.
+
+**If you are picking this up cold and something contradicts what you expect:**
+trust `docs/probes/` over your own priors, and trust the code over the docs. Then
+fix whichever was wrong.
+
 ## The one rule everything else follows from
 
 **Hand off through the filesystem, never through conversation.** Context does not
