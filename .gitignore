@@ -10,3 +10,4 @@ dist/
 # Agent batch worktrees live alongside the repo, never inside it.
 /worktrees/
 .claude/settings.local.json
+.commit-msg
