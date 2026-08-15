@@ -23,7 +23,7 @@ layer. **Anything that must never happen unattended lives in `guard.sh`, not in
 
 ```bash
 cd /Users/melon/shipping
-claude --dangerously-skip-permissions
+./agent
 ```
 
 then:
@@ -34,6 +34,16 @@ then:
 
 No prompts. The guard still blocks destructive and operator-only commands, and
 the pre-commit hook still refuses to land a red batch.
+
+`./agent` runs the guard's own test suite before starting and **refuses to launch
+in bypass mode if the guard is missing or failing** — that combination is the one
+configuration this project should never run in.
+
+It has to be a launcher rather than a setting. Permission mode cannot be escalated
+from checked-in project settings, and that restriction is correct: otherwise
+cloning any repository would grant it unrestricted execution. Bypassing prompts is
+a decision the operator makes on their own machine, not something a file in the
+repo can decide for them.
 
 ## What the guard enforces
 

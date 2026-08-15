@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# Launch Claude Code for unattended batch work.
+#
+# Permission prompts are bypassed deliberately. They cannot be made to work with
+# agent workloads: a prefix rule like Bash(npm:*) can never auto-approve a
+# compound command, because a pipeline starting with npm can chain anything
+# after it. Agents write pipes and loops constantly, so normal mode stops for
+# approval every few minutes.
+#
+# Safety does not come from the prompts. It comes from .claude/guard.sh, which
+# runs as a PreToolUse hook — those fire before the permission check and still
+# run in bypass mode. See docs/running-batches.md, including what it does NOT
+# protect against.
+#
+#   ./agent            start a session
+#   ./agent /batch A1  start and run a batch immediately
+
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+if ! command -v claude >/dev/null 2>&1; then
+  echo "claude CLI not found on PATH." >&2
+  exit 1
+fi
+
+# Fail fast if the guard is missing or broken — bypass mode without a working
+# guard is the one configuration this project should never run in.
+if [ ! -x .claude/guard.sh ]; then
+  echo "ERROR: .claude/guard.sh missing or not executable." >&2
+  echo "Refusing to start in bypass mode without the guard." >&2
+  exit 1
+fi
+
+if ! bash .claude/guard.test.sh >/dev/null 2>&1; then
+  echo "ERROR: guard tests are failing. Run: npm run guard:test" >&2
+  echo "Refusing to start in bypass mode with a broken guard." >&2
+  exit 1
+fi
+
+echo "guard ok — starting with permission prompts bypassed"
+echo "deploys are still blocked for agents; run ./deploy.sh yourself"
+echo
+
+exec claude --dangerously-skip-permissions "$@"
