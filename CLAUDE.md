@@ -125,7 +125,14 @@ Missing credentials are expected and are never a reason to halt:
 ## Safety
 
 `.claude/guard.sh` blocks destructive commands before they run. If it blocks you,
-it is usually right — find another way rather than working around it.
+it is usually right — find another way rather than working around it. Never edit
+the guard to get past it; that is the one change that must come from the operator.
+
+It is the **real** gatekeeper, not `settings.json`. Batches run with permission
+prompts bypassed (see [docs/running-batches.md](docs/running-batches.md)), which
+skips the `ask` and `deny` lists entirely — but `PreToolUse` hooks fire before the
+permission check and run regardless of mode. So anything that must never happen
+unattended is enforced in `guard.sh`, verified by `npm run guard:test`.
 
 **Commit at every batch boundary. Push before every deploy.** Pattern matching
 reduces risk; git pushed to the remote is the only thing that makes an accident

@@ -70,4 +70,33 @@ if printf '%s' "$cmd" | grep -qE '(cat|less|more|head|tail|xxd|base64)\s+[^|;&]*
   block "printing a secrets file. Read specific keys programmatically instead."
 fi
 
+# --- operator-only actions -------------------------------------------------
+# These must hold even with permission prompts bypassed, which is the whole
+# point of enforcing them here: PreToolUse runs before the permission check and
+# fires regardless of permission mode. The settings.json ask/deny lists are
+# skipped in bypassPermissions, so anything that must never happen unattended
+# lives here, not there.
+#
+# Deploys are the operator's, run from their own terminal — not through an
+# agent. See CLAUDE.md.
+
+printf '%s' "$cmd" | grep -qE '(wrangler\s+deploy|deploy\.sh)' \
+  && block "deploying is the operator's, done from their own terminal. Commit and stop."
+
+printf '%s' "$cmd" | grep -qE 'wrangler\s+secret\s+(put|delete|bulk)' \
+  && block "writing secrets is the operator's."
+
+printf '%s' "$cmd" | grep -qE 'npm\s+publish' \
+  && block "publishing a package."
+
+printf '%s' "$cmd" | grep -qE '(^|[;&|]\s*)sudo\s' \
+  && block "sudo."
+
+# Remote code execution: curl/wget piped into a shell.
+printf '%s' "$cmd" | grep -qE '(curl|wget)[^|]*\|\s*(sudo\s+)?(ba|z|k)?sh' \
+  && block "piping a download into a shell. Fetch it, read it, then run it."
+
+printf '%s' "$cmd" | grep -qE 'api\.stripe\.com' \
+  && block "calling the Stripe API directly."
+
 exit 0
