@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+#
+# A batch does not land red.
+#
+# Runs typecheck + tests for every app with staged changes. Skipped for commits
+# that touch no application code, so docs and config commits stay fast.
+#
+# Enable once:  git config core.hooksPath .githooks
+# Bypass:       git commit --no-verify   (say why in the message if you do)
+
+set -uo pipefail
+
+staged="$(git diff --cached --name-only)"
+[ -z "$staged" ] && exit 0
+
+fail=0
+
+for app in apps/*/; do
+  name="$(basename "$app")"
+
+  # Only check apps whose source, tests or config actually changed.
+  printf '%s\n' "$staged" \
+    | grep -qE "^apps/$name/(src|test|migrations|package\.json|tsconfig|vitest|wrangler)" \
+    || continue
+
+  echo "── $name"
+  ( cd "$app" || exit 1
+
+    if [ ! -d node_modules ]; then
+      echo "   skipped: node_modules missing (run npm install)"
+      exit 0
+    fi
+
+    if ! npx tsc --noEmit 2>&1 | tail -5; then
+      echo "   typecheck FAILED"
+      exit 1
+    fi
+    echo "   typecheck ok"
+
+    out="$(npx vitest run 2>&1)"
+    if printf '%s' "$out" | grep -qE '✓|Tests +[0-9]+ passed'; then
+      printf '%s' "$out" | grep -E 'Tests +[0-9]+' | tail -1 | sed 's/^/   /'
+    else
+      printf '%s' "$out" | tail -20
+      echo "   tests FAILED"
+      exit 1
+    fi
+  ) || fail=1
+done
+
+if [ "$fail" -ne 0 ]; then
+  cat >&2 <<'EOF'
+
+Commit blocked: an app is failing typecheck or tests.
+
+Fix it, or commit with --no-verify and say why in the message. Landing red is how
+a batch stops being reviewable, so prefer fixing.
+EOF
+  exit 1
+fi
+
+exit 0

@@ -1,169 +1,74 @@
-# Shipping Calculator
+# Commerce
 
-A Shopify carrier-service app that quotes UPS rates at checkout, packing the cart
-into your real boxes first. Replaces Advanced Shipping Rules.
+A self-hostable commerce engine, built incrementally by AI agents.
 
-Runs on Cloudflare Workers + D1. Scale-to-zero, no cold start, free tier.
+The goal is to replace Shopify Grow (~$105/mo plus apps plus the 2% penalty on
+non-Shopify payment gateways) with something that costs roughly $5–25/mo, runs on
+Cloudflare Workers, and is documented well enough that support can be an LLM
+reading the docs.
 
-## How packing works
+## Status
 
-Products are classified by **Shopify tag** (`big_tree`, `small_tree`, `big_shrub`,
-`small_shrub`, `plug` by default). Each box carries a list of **permitted
-combinations**:
+| Component | State | Notes |
+|---|---|---|
+| [`apps/shipping-calc`](apps/shipping-calc) | **Live** | UPS rates at checkout with real box packing. 303 tests. Replaced a paid app; runs at $0/mo |
+| `packages/core` | Next | Substrate extracted from the shipping app — auth, HTTP clients, webhooks, cache, admin session, test harness |
+| Everything else | Planned | See [docs/backlog.md](docs/backlog.md) |
 
-```
-BIG BOX  95 x 6 x 6            SMALL BOX  30 x 8 x 8
-  2 x big_tree                   2 x small_tree
-  3 x small_tree
-  1 x big_tree + 1 x small_tree
-```
+## How this is built
 
-Rows are **maximal**, and any subset of a row is automatically allowed — so you
-never enumerate partial fills. The flip side: a mix is only legal if some row
-actually contains it. Listing `3 x small_tree` and `1 x big_tree + 1 x small_tree`
-does **not** permit `1 x big_tree + 2 x small_tree`.
+Two ideas do most of the work.
 
-Given a cart, the packer enumerates every valid way to cover it and picks the
-lowest-cost one, so leftovers spill into a *smaller* box rather than another big
-one:
+**Ontology-first.** The domain model borrows Shopify's vocabulary — product,
+variant, option, collection, order, fulfillment, inventory level, delivery profile
+— because it's battle-tested and because LLMs already know it deeply, which makes
+agent output far more predictable. But storage and runtime are ours. Shopify is an
+**import source, not a dependency**.
 
-| Cart | Result |
-|---|---|
-| 1 big_tree + 1 small_tree | 1 big box |
-| 2 big_tree + 1 small_tree | 1 big box + 1 small box |
-| 4 small_tree | 2 small boxes |
+**Pure core, thin adapter.** Every component splits into domain logic that needs
+no credentials and an adapter that does. The shipping calculator is the proof: a
+1,031-line packing engine that has never heard of Shopify, behind a 498-line UPS
+adapter. This is what lets work continue when an API key is missing — stub the
+adapter, finish the core.
 
-Cost is proxied by `max(actual weight, dimensional weight)` plus a per-box
-penalty, because that is what UPS bills. Override it per box with a cost hint
-when the proxy ranks your boxes badly.
+## The agent factory
 
-### Why tags rather than shipping profiles
+Components are built in **batches**: one milestone, roughly 2,000 lines of diff
+including tests, ending at a deployable state. Agents run unattended inside a
+batch and stop at the review gate.
 
-Shopify splits a cart by delivery profile and **sums the charges**, sending one
-rate request per profile. Items in different profiles therefore get separate
-charges and can never share a box. Profiles are a *routing* mechanism — which
-calculator is asked, where charges split — so they can't express "shrub vs tree"
-*within* one request. Tags do that. Both layers are load-bearing; this is the same
-reason ASR kept its own product groups on top of Shopify's profiles.
+- [`CLAUDE.md`](CLAUDE.md) — standing rules every agent inherits
+- [`.claude/agents/`](.claude/agents) — prober, builder, adversary, integrator, docs
+- [`.claude/commands/`](.claude/commands) — `/batch`, `/probe`, `/review`, `/incident`
+- [`docs/backlog.md`](docs/backlog.md) — ordered work, with what each item needs
+- [`docs/blocked.md`](docs/blocked.md) — what's waiting on a human
 
-### Rate visibility
-
-A three-state control on the Settings tab decides who sees our rates:
-
-| Mode | Effect |
-|---|---|
-| **Disabled** | Return nothing. Shopify falls back to your store's rates — a one-click kill switch, no redeploy |
-| **Test** | Return rates only when a keyword appears in the destination address, so you can test on a live store invisibly |
-| **Live** | Return rates to everyone |
-
-### Coverage
-
-Tag-based classification fails silently: an untagged product doesn't error, it
-quietly takes the unmatched-tag path and ships in the wrong box. The **Coverage**
-tab lists every active product matching no rule, grouped by delivery profile, with
-a per-tag census. Run it after any retagging.
-
-## Pricing
-
-You buy labels through Shopify Shipping, and there is no public API to quote what
-Shopify will charge. So, like ASR, this app takes **UPS published rates** and
-applies a per-service adjustment to approximate your real label cost:
-
-```
-price = UPS_total x (1 + percentAdjust) + flatAdjust   (floored at minPrice)
-      + handlingFee
-```
-
-Tune `percentAdjust` on the **Services** tab. The **Test Rate** tab shows the UPS
-base price next to the final price and the delta, which is how you calibrate.
-
-## Setup
-
-**Full step-by-step, including go-live and troubleshooting: [docs/SETUP.md](docs/SETUP.md).**
-The short version:
-
-1. **UPS** — create a free app at <https://developer.ups.com/apps> with the
-   **Rating** API added. No UPS account number is needed for published rates.
-2. **Cloudflare** — `npx wrangler login` (free tier is fine).
-3. **Shopify** — create an app in the **Dev Dashboard**, in the same organization
-   as your store, with scopes `write_shipping` and `read_products`. Leave
-   "Embed app in Shopify admin" **unchecked**. Install it, then copy the client
-   id and client secret.
-4. Copy `.env.example` to `.env` and fill it in.
-
-```bash
-./deploy.sh setup       # run FIRST: create D1, migrate, push secrets, deploy
-./deploy.sh register    # register the carrier service + webhooks with Shopify
-./deploy.sh status      # what's done, what isn't
-```
-
-Then open `https://<your-worker>.workers.dev/admin/` and configure your boxes.
-
-**Carrier-calculated shipping must be active on the store's plan** (Advanced/Plus,
-or Grow with annual billing). If it isn't, `carrierServiceCreate` fails and
-`register` says so explicitly.
-
-**`register` does not change your checkout.** It creates the carrier service,
-subscribes webhooks and refreshes the product cache — all invisible to customers,
-so it's safe to run against a live store still using another rate app. Making
-rates appear is a separate, explicit step:
-
-```bash
-./deploy.sh register --attach   # attaches to EVERY delivery profile
-```
-
-Attaching adds your rates *alongside* existing ones rather than replacing them, so
-remove the old app's rate at the same time or shoppers will see both. Pair it with
-**Test** rate visibility to attach safely and stay invisible until you're ready.
-
-Since API 2026-10 a carrier service is never auto-added to a shipping profile, so
-without `--attach` Shopify simply never asks us for rates. `register` reports
-which profiles are currently attached, so you can always tell.
-
-## Commands
-
-```bash
-./deploy.sh status      # what's done, what isn't
-./deploy.sh             # routine deploy (migrations + worker)
-./deploy.sh register    # refresh carrier service, webhooks, product cache
-./deploy.sh register --attach   # make rates live at checkout (all profiles)
-./deploy.sh secrets     # re-push secrets after rotating a key
-./deploy.sh migrate     # apply pending migrations
-./deploy.sh dev         # run locally against a local D1
-./deploy.sh logs        # tail production logs
-
-npm test                # all 303 tests
-npm run test:unit       # pure logic only, ~1s
-npm run test:workers    # D1-backed integration, runs in workerd
-npm run typecheck
-```
-
-See [docs/TESTING.md](docs/TESTING.md) for how the suites are split and the
-conventions worth keeping.
+Agents hand off through the filesystem, never through conversation. If a finding
+only exists in a chat transcript, it does not exist.
 
 ## Layout
 
 ```
-src/packing/    pure packing engine — no I/O, fully unit-tested
-src/ups/        OAuth, Rating API request building and response parsing
-src/shopify/    admin GraphQL client, tag cache, webhooks, registration
-src/carrier/    the quote pipeline (packing -> UPS -> pricing -> fallback)
-src/admin/      session auth, config JSON API, coverage report
-public/         the admin UI, a single self-contained HTML file
+apps/          deployable components, one Worker each
+packages/      shared substrate (core, ui)
+docs/
+  backlog.md     ordered work queue
+  blocked.md     what needs a human
+  decisions/     append-only ADRs — never edited
+  probes/        dated findings from real systems
+  contracts/     interfaces between components
+.claude/       agent definitions, commands, permissions, hooks
 ```
 
-## Notes
+## Working on it
 
-- **Shopify caches identical rate requests for 15 minutes.** When testing at real
-  checkout, vary the cart or destination or you will be reading a stale answer.
-- If UPS times out or errors, the app returns a flat per-box estimate so checkout
-  never dead-ends. Set `fallbackMode` to `none` to fall through to your static
-  Shopify rates instead. Either way it is recorded in the rate log.
-- Tags come from a local cache kept fresh by `products/*` webhooks, with a live
-  Admin API lookup on cache miss.
-- Everything in D1 is keyed by shop, so supporting more than one store later means
-  adding the authorization code grant in `src/shopify/auth.ts` plus session
-  storage — not a data migration.
-- Admin API tokens come from the **client credentials grant** and last 24 hours;
-  the app mints and caches them itself. Legacy custom apps with a permanent
-  `shpat_` token were discontinued on 1 Jan 2026.
+Each app is self-contained — `cd` into it and use its own scripts:
+
+```bash
+cd apps/shipping-calc
+npm test
+./deploy.sh status
+```
+
+Full setup and operations for the shipping calculator:
+[apps/shipping-calc/docs/SETUP.md](apps/shipping-calc/docs/SETUP.md).

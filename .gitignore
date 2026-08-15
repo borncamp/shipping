@@ -3,6 +3,10 @@ node_modules/
 dist/
 .env
 .dev.vars
+.worker-url
 *.log
 .DS_Store
-.worker-url
+
+# Agent batch worktrees live alongside the repo, never inside it.
+/worktrees/
+.claude/settings.local.json
