@@ -28,6 +28,8 @@ src/ups/rating.test.ts            request building, response parsing
 src/ups/hosts.test.ts             CIE vs production selection
 src/carrier/pricing.test.ts       the calibration formula, incl. zone tiers
 src/carrier/tiers.test.ts         state -> tier lookup and tier validation
+src/mcp/rpc.test.ts               JSON-RPC: versions, notifications, tool errors
+src/mcp/auth.test.ts              header token parsing, and closed-by-default
 src/admin/auth.test.ts            session signing, expiry, cookies
 src/shopify/admin.test.ts         GraphQL client error handling
 src/shopify/webhooks.test.ts      HMAC verification
@@ -44,6 +46,8 @@ test/workers/cache.test.ts        TTL cache
 test/workers/coverage.test.ts     coverage report + shipping-tag vocabulary
 test/workers/pricing-tiers.test.ts zone tiers end to end, incl. the 0006 upgrade
 test/workers/rate-presentation.test.ts what checkout shows: wording, and no delivery dates
+test/workers/mcp-auth.test.ts     every refusal is a 404, and no secret in a URL
+test/workers/mcp-quote.test.ts    quote == the carrier callback, for one request
 test/workers/shopify-auth.test.ts client credentials grant, token caching
 test/workers/helpers.ts           schema reset, seeding, payload builders
 test/workers/fetch-stub.ts        per-test control of outbound HTTP

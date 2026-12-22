@@ -21,6 +21,7 @@ export default defineWorkersConfig({
             SHOPIFY_CLIENT_SECRET: "test-webhook-secret",
             ADMIN_PASSWORD: "test-password",
             ADMIN_SESSION_SECRET: "test-session-secret-0123456789abcdef",
+            MCP_SECRET: "test-mcp-secret-0123456789abcdef",
           },
         },
       },

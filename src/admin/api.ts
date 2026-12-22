@@ -1,5 +1,7 @@
 import { Hono } from "hono";
+import { loadQuoteConfig, loadQuoteDeps } from "../carrier/deps.js";
 import { quoteShipment } from "../carrier/quote.js";
+import { buildSyntheticRequest, type SyntheticAddress } from "../carrier/synthetic.js";
 import {
   DEFAULT_RATE_DESCRIPTION,
   getActiveProducts,
@@ -323,69 +325,33 @@ adminApi.post("/test-rate", async (c) => {
     origin?: Record<string, string>;
   }>();
 
-  const [boxes, services, settings, tiers] = await Promise.all([
-    getBoxes(c.env.DB, shopId),
-    getServices(c.env.DB, shopId),
-    getSettings(c.env.DB, shopId),
-    getPricingTiers(c.env.DB, shopId),
-  ]);
+  const config = await loadQuoteConfig(c.env.DB, shopId);
 
-  // Synthesise one pseudo-product per tag so the normal pipeline runs unchanged.
-  const presetTags = new Map<string, string[]>();
-  const items = (body.items ?? []).map((item, index) => {
-    const productId = `test-${index}`;
-    presetTags.set(productId, [item.tag]);
-    return {
-      name: `${item.tag} (test)`,
-      sku: item.tag,
-      quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
-      grams: Math.round((Number(item.weightLb) || 0) * 453.59237),
-      price: 0,
-      vendor: null,
-      requires_shipping: true,
-      taxable: true,
-      fulfillment_service: null,
-      properties: null,
-      product_id: productId as unknown as number,
-      variant_id: index,
-    };
+  // The form posts Shopify's field names; map them onto the shared builder.
+  const address = (raw: Record<string, string> | undefined): SyntheticAddress => ({
+    state: raw?.province,
+    zip: raw?.postal_code,
+    city: raw?.city,
+    address1: raw?.address1,
+    country: raw?.country,
+    company: raw?.company_name || undefined,
   });
 
-  const payload: CarrierRateRequest = {
-    rate: {
-      origin: {
-        country: body.origin?.country ?? settings.origin.country ?? "US",
-        postal_code: body.origin?.postal_code ?? settings.origin.postalCode ?? "",
-        province: body.origin?.province ?? settings.origin.province ?? "",
-        city: body.origin?.city ?? settings.origin.city ?? "",
-        address1: body.origin?.address1 ?? settings.origin.address1 ?? "",
-      },
-      destination: {
-        country: body.destination?.country ?? "US",
-        postal_code: body.destination?.postal_code ?? "",
-        province: body.destination?.province ?? "",
-        city: body.destination?.city ?? "",
-        address1: body.destination?.address1 ?? "",
-        company_name: body.destination?.company_name ?? null,
-      },
-      items,
-      currency: "USD",
-    },
-  };
+  const { payload, presetTags } = buildSyntheticRequest(
+    body.items ?? [],
+    address(body.destination),
+    config.settings,
+    body.origin ? address(body.origin) : undefined,
+  );
 
   const result = await quoteShipment(
-    {
-      db: c.env.DB,
-      shopId,
-      settings,
-      boxes,
-      services,
-      tiers,
-      adminClient: null,
-      upsClientId: c.env.UPS_CLIENT_ID,
-      upsClientSecret: c.env.UPS_CLIENT_SECRET,
-      presetTags,
-    },
+    await loadQuoteDeps(
+      c.env,
+      { id: shopId, shopDomain: c.env.SHOPIFY_SHOP_DOMAIN, apiVersion: "" },
+      // The pseudo-products here exist nowhere in Shopify, so asking about them
+      // would spend a round trip to be told so.
+      { config, presetTags, liveTagLookup: false },
+    ),
     payload,
   );
 

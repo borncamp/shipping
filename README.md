@@ -123,6 +123,74 @@ invisible to the shopper. Its name is the constant `FALLBACK_SERVICE_NAME` in
 [src/carrier/quote.ts](src/carrier/quote.ts); keep it in step with
 `display_name` when the ship window changes.
 
+## Claude connector (MCP)
+
+The app exposes a read-only [MCP](https://modelcontextprotocol.io) endpoint at
+`/mcp`, so it can be added to claude.ai as a custom connector and asked things
+like "what would we charge to ship 4 redbuds to Albany, Raleigh and Dallas?".
+
+Two tools:
+
+| Tool | Does |
+|---|---|
+| `get_config` | settings, services, tiers + states, boxes + loadouts, tag vocabulary |
+| `quote` | prices a cart to up to 20 destinations at once, through the same pipeline as checkout |
+
+`quote` returns the chosen boxes, billable weights, the raw UPS rate, the tier
+applied and the final price — so a number can be explained, not just read. It is
+the same `quoteShipment` the carrier callback runs, on the same config, which a
+test pins by sending one request through both and comparing the rates.
+
+**It is read-only.** Changing a price is still the admin UI at `/admin/`. Product
+tags are Shopify's, not this app's — `product_tags` here is a webhook-fed cache,
+so retagging a product means using the Shopify connector, after which the webhook
+refreshes the cache.
+
+### Setting it up
+
+```bash
+# 32+ random characters
+openssl rand -hex 24 | npx wrangler secret put MCP_SECRET
+./deploy.sh                      # pick up the new binding
+```
+
+Then in claude.ai: **Settings → Connectors → Add custom connector**
+
+- URL: `https://<your-worker>.workers.dev/mcp`
+- Sign-in method: **API key**
+- Key: the `MCP_SECRET` value
+- Send as: `Authorization: Bearer`
+
+The secret goes in a **header, never the URL**. Cloudflare's Workers Logs record
+`request.url` and a parsed `path`, and while header values whose names contain
+`auth`/`key`/`secret`/`token` are redacted automatically, **path segments never
+are** — a secret at `/mcp/<secret>` would be persisted in Cloudflare's log store
+with no app-level fix available. `X-Api-Key` is accepted too, since that is the
+other header claude.ai's "Send as" can produce.
+
+With `MCP_SECRET` unset, every request to `/mcp` returns 404, so an installation
+that does not want the connector has nothing exposed. Wrong or missing
+credentials also return **404 rather than 401**, so the endpoint is not confirmed
+to exist to anyone without the key.
+
+### Rotating the secret
+
+```bash
+openssl rand -hex 24 | npx wrangler secret put MCP_SECRET
+```
+
+Takes effect immediately — the old key stops working at once, so update the
+connector in claude.ai in the same sitting. Treat the key as equivalent to the
+admin password: the shipping rules themselves are not secret, but the key spends
+real UPS API calls on your account.
+
+### Local development
+
+`.dev.vars` needs `MCP_SECRET` alongside the usual secrets. Note `./deploy.sh dev`
+regenerates `.dev.vars` from `REQUIRED_SECRETS`, which deliberately excludes
+`MCP_SECRET` (so `setup`, `secrets` and `dev` keep working for anyone who has not
+set one) — add the line back by hand when testing the endpoint locally.
+
 ## Setup
 
 **Full step-by-step, including go-live and troubleshooting: [docs/SETUP.md](docs/SETUP.md).**
@@ -178,7 +246,7 @@ which profiles are currently attached, so you can always tell.
 ./deploy.sh dev         # run locally against a local D1
 ./deploy.sh logs        # tail production logs
 
-npm test                # all 303 tests
+npm test                # all 452 tests
 npm run test:unit       # pure logic only, ~1s
 npm run test:workers    # D1-backed integration, runs in workerd
 npm run typecheck
@@ -195,6 +263,7 @@ src/ups/        OAuth, Rating API request building and response parsing
 src/shopify/    admin GraphQL client, tag cache, webhooks, registration
 src/carrier/    the quote pipeline (packing -> UPS -> pricing -> fallback)
 src/admin/      session auth, config JSON API, coverage report
+src/mcp/        the Claude connector: JSON-RPC transport, auth, and two tools
 public/         the admin UI, a single self-contained HTML file
 ```
 

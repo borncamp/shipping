@@ -19,4 +19,19 @@ export interface Env {
 
   ADMIN_PASSWORD: string;
   ADMIN_SESSION_SECRET: string;
+
+  /**
+   * Bearer token for the MCP endpoint, used as a claude.ai custom connector.
+   *
+   * Optional: unset means every /mcp request 404s, which is the right closed
+   * default for an installation that does not want the connector. Deliberately
+   * absent from deploy.sh's REQUIRED_SECRETS, because that list gates `setup`,
+   * `secrets` and `dev`, and adding it would break those for anyone who has not
+   * set one.
+   *
+   * It travels in a HEADER, never the URL path: Cloudflare's Workers Logs
+   * redact header values whose names contain auth/key/secret/token, but never
+   * redact path segments.
+   */
+  MCP_SECRET?: string;
 }

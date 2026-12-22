@@ -1,16 +1,13 @@
 import { Hono } from "hono";
 import { adminApi } from "./admin/api.js";
+import { loadQuoteConfig, loadQuoteDeps } from "./carrier/deps.js";
 import { quoteShipment } from "./carrier/quote.js";
 import { testKeywordMatches } from "./carrier/test-mode.js";
-import {
-  getBoxes,
-  getPricingTiers,
-  getServices,
-  getSettings,
-  getShopByToken,
-} from "./config/repo.js";
+import { getShopByDomain, getShopByToken } from "./config/repo.js";
 import type { Env } from "./env.js";
-import { adminClientFor } from "./shopify/auth.js";
+import { mcpAuthorized } from "./mcp/auth.js";
+import { handleRpcRequest } from "./mcp/rpc.js";
+import { buildTools } from "./mcp/tools.js";
 import { deleteTags, writeTags } from "./shopify/tags.js";
 import type { CarrierRateRequest, CarrierRateResponse } from "./shopify/types.js";
 import { verifyWebhookHmac } from "./shopify/webhooks.js";
@@ -40,20 +37,16 @@ app.post("/carrier/rate/:token", async (c) => {
   }
 
   try {
-    // One extra concurrent query, so tiers cost no wall-clock time on the
-    // callback's critical path.
-    const [boxes, services, settings, tiers] = await Promise.all([
-      getBoxes(c.env.DB, shop.id),
-      getServices(c.env.DB, shop.id),
-      getSettings(c.env.DB, shop.id),
-      getPricingTiers(c.env.DB, shop.id),
-    ]);
+    // All four config reads concurrently, so tiers cost no wall-clock time on
+    // the callback's critical path. Loaded before the suppression check because
+    // that check needs `settings` and must run before anything expensive.
+    const config = await loadQuoteConfig(c.env.DB, shop.id);
 
     // Decide whether this shopper may see our rates at all, before doing any
     // packing or UPS work. An empty rate list is indistinguishable from having
     // no rate configured, so Shopify simply falls back to the store's own
     // options and the shopper notices nothing.
-    const suppressed = suppressionReason(settings, payload);
+    const suppressed = suppressionReason(config.settings, payload);
     if (suppressed) {
       c.executionCtx.waitUntil(
         c.env.DB.prepare(
@@ -72,28 +65,11 @@ app.post("/carrier/rate/:token", async (c) => {
       return c.json({ rates: [] } satisfies CarrierRateResponse);
     }
 
+    // Reuses the config above rather than re-reading it. The Shopify client is
+    // built here and not before the suppression check, so a suppressed request
+    // still costs nothing beyond the config reads.
     const result = await quoteShipment(
-      {
-        db: c.env.DB,
-        shopId: shop.id,
-        settings,
-        boxes,
-        services,
-        tiers,
-        // Only needed on a tag cache miss, and the token is itself cached, so
-        // this is normally free. A failure here is non-fatal: quoteShipment
-        // degrades to the unmatched-tag path rather than dropping the request.
-        adminClient: await adminClientFor(
-          c.env.DB,
-          shop.shopDomain,
-          c.env.SHOPIFY_CLIENT_ID,
-          c.env.SHOPIFY_CLIENT_SECRET,
-          shop.apiVersion,
-          3000,
-        ).catch(() => null),
-        upsClientId: c.env.UPS_CLIENT_ID,
-        upsClientSecret: c.env.UPS_CLIENT_SECRET,
-      },
+      await loadQuoteDeps(c.env, shop, { config }),
       payload,
     );
 
@@ -248,6 +224,58 @@ app.post("/webhooks/shopify", async (c) => {
 
   return c.text("ok");
 });
+
+// --- MCP connector ----------------------------------------------------------
+
+/**
+ * Model Context Protocol endpoint, for use as a claude.ai custom connector.
+ *
+ * Registered before the /admin/* catch-all. Read-only in v1: it reads config and
+ * prices shipments, and changes nothing.
+ *
+ * The bearer token travels in a header, never the URL. Workers Logs record
+ * `request.url` and a parsed `path`, and while header values whose names contain
+ * auth/key/secret/token are redacted automatically, PATH SEGMENTS NEVER ARE. A
+ * secret in the path would therefore sit in Cloudflare's log store with no
+ * app-level fix available.
+ *
+ * Every rejection is a 404, never a 401, so the endpoint is not confirmed to
+ * exist to anyone without the token.
+ */
+app.all("/mcp", async (c) => {
+  if (!mcpAuthorized(c.req.raw.headers, c.env.MCP_SECRET)) return c.notFound();
+
+  // The 2026-07-28 revision dropped the GET stream and protocol sessions, so
+  // POST is the only verb. 405 is what a 2025-era client expects to see here.
+  if (c.req.method !== "POST") {
+    return c.text("Method Not Allowed", 405, { Allow: "POST" });
+  }
+
+  const { status, body } = await handleRpcRequest(
+    await c.req.text(),
+    // Resolved per tool call, not here: tools/list runs on every client
+    // connection and needs no shop, so it should cost no D1 queries. Read-only
+    // on purpose -- ensureShop() would CREATE a shop and seed example boxes,
+    // which a read-only connector has no business doing.
+    buildTools(c.env, async () => {
+      const shop = await getShopByDomain(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
+      if (!shop) {
+        throw new Error(
+          `No shop configured for ${c.env.SHOPIFY_SHOP_DOMAIN || "(blank SHOPIFY_SHOP_DOMAIN)"}. ` +
+            `Open the admin UI at /admin/ once to finish installation.`,
+        );
+      }
+      return { id: shop.id, shopDomain: shop.shopDomain, apiVersion: shop.apiVersion };
+    }),
+    { name: "shipping-calc", version: "1.0.0" },
+  );
+
+  return body === null ? c.body(null, 202) : c.json(body as object, status as 200);
+});
+
+// Anything else under /mcp is a 404 too, so probing for a path-shaped secret
+// (an earlier design, dropped for the logging reason above) finds nothing.
+app.all("/mcp/*", (c) => c.notFound());
 
 // --- admin ------------------------------------------------------------------
 
