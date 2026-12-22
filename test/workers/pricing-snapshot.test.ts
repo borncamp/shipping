@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCacheMemo } from "../../src/config/cache.js";
 import { writeTags } from "../../src/shopify/tags.js";
 import { installFetchStub, type FetchStub } from "./fetch-stub.js";
-import { resetDatabase, seedShop, upsRateResponse } from "./helpers.js";
+import { resetDatabase, seedPlugBox, seedShop, upsRateResponse } from "./helpers.js";
 
 /**
  * What the app charged before the rules engine replaced the one-off settings.
@@ -32,6 +32,14 @@ beforeEach(async () => {
   clearCacheMemo();
   http = installFetchStub();
   ({ shopId, callbackToken } = await seedShop());
+  // Production has a plug box; seedDefaults does not ship one. The figures
+  // below were verified against live production, where it exists.
+  await seedPlugBox(shopId);
+  // The per-box fee is the one deliberate price change, so it is switched off
+  // here: what this file asserts is that everything ELSE reproduces exactly.
+  await env.DB.prepare(
+    `UPDATE pricing_rules SET enabled = 0 WHERE shop_id = ? AND name = 'Box packing fee'`,
+  ).bind(shopId).run();
   await writeTags(env.DB, shopId, [
     { id: String(BIG), tags: ["big_tree"] },
     { id: String(TREE), tags: ["small_tree"] },
@@ -140,10 +148,14 @@ describe("SNAPSHOT: woody-only carts", () => {
 
 describe("SNAPSHOT: plug-only carts", () => {
   it("$30 of plugs to NY", async () => {
+    // boxes is 1, not 0. Under the old code plugs bypassed the packer entirely;
+    // they now pack into the plug box, which is then held out of the UPS
+    // request rather than out of packing. The PRICE is what this snapshot
+    // guards, and it is unchanged.
     expect(await priceOf(cart([{ productId: PLUG, quantity: 6, priceCents: 500 }]))).toMatchObject({
       cents: 1400,
       name: "First Week of May - UPS",
-      boxes: 0,
+      boxes: 1,
     });
   });
 
@@ -168,7 +180,8 @@ describe("SNAPSHOT: mixed carts", () => {
     ).toMatchObject({
       cents: 7000,
       name: "Trees & shrubs: first full week of April / Plugs: first week of May - UPS",
-      boxes: 1,
+      // Two boxes now: the tree's, plus the plug box the plugs pack into.
+      boxes: 2,
     });
   });
 

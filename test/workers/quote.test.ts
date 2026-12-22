@@ -24,6 +24,29 @@ beforeEach(async () => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** A flat_per_order rule, standing in for the old handling fee setting. */
+function handlingRule(cents: number) {
+  return {
+    id: 1,
+    name: "Handling",
+    enabled: true,
+    priority: 40,
+    notes: null,
+    scope: "order" as const,
+    scopeValue: null,
+    statesIn: null,
+    statesNotIn: null,
+    tiersIn: null,
+    activeFrom: null,
+    activeTo: null,
+    subtotalMinCents: null,
+    subtotalMaxCents: null,
+    action: "flat_per_order" as const,
+    actionValue: cents,
+    displayNameOverride: null,
+  };
+}
+
 async function deps(overrides: Partial<QuoteDeps> = {}): Promise<QuoteDeps> {
   const [boxes, services, settings] = await Promise.all([
     getBoxes(env.DB, shopId),
@@ -208,16 +231,20 @@ describe("quoteShipment: UPS failures", () => {
     expect(result.error).toBe("UPS returned no rates");
   });
 
-  it("includes the handling fee in the fallback price", async () => {
+  it("applies order-scope rules to the fallback price", async () => {
+    // The handling fee used to live in settings and be added inside the
+    // fallback. It is a flat_per_order rule now, so the fallback is the bare
+    // per-box estimate and the rule tops it up afterwards.
     http.rating = { status: 500, body: {} };
 
-    const settings = await getSettings(env.DB, shopId);
     const result = await quoteShipment(
-      await deps({ settings: { ...settings, handlingFeeCents: 500 } }),
+      await deps({
+        rules: [handlingRule(500)],
+      }),
       carrierPayload([{ productId: 111, quantity: 1, grams: 2268 }]),
     );
 
-    expect(result.rates[0]!.total_price).toBe("3000"); // 2500 + 500
+    expect(result.rates[0]!.total_price).toBe("3000"); // 2500 fallback + 500 rule
   });
 });
 

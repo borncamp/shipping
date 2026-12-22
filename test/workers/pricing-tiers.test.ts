@@ -275,7 +275,9 @@ describe("carrier callback", () => {
       body: JSON.stringify(cartTo("TX", "75201")),
     });
     expect(response.status).toBe(200);
-    expect((await response.json<any>()).rates[0].total_price).toBe("4800");
+    // Far 4800 plus the 550 per-box fee, which the HTTP path picks up from the
+    // rules table (the direct-call tests above pass no rules, so see 4800).
+    expect((await response.json<any>()).rates[0].total_price).toBe("5350");
 
     const row = await waitForLog();
     expect(row.tier_name).toBe("Far");
@@ -389,7 +391,7 @@ describe("admin API", () => {
     const body = await response.json<any>();
     expect(body.appliedTier.name).toBe("Far");
     expect(body.appliedTier.percentAdjust).toBe(-0.52);
-    expect(body.rates[0].total_price).toBe("4800");
+    expect(body.rates[0].total_price).toBe("5350"); // Far 4800 + 550 box fee
   });
 
   it("exposes the tier on logged quotes", async () => {
@@ -418,7 +420,7 @@ describe("admin API", () => {
 describe("migration 0006 against an existing install", () => {
   beforeEach(async () => {
     await dropAllTables();
-    await applySchema((name) => name < "0006");
+    await applySchema((name) => name.slice(0, 4) < "0006");
 
     // The production shop as it stands today: Ground only, 52% off, no tiers.
     await env.DB.prepare(
@@ -480,6 +482,9 @@ describe("migration 0006 against an existing install", () => {
 
   it("prices a Near destination off the new tier straight after the migration", async () => {
     await applyMigration("0006_pricing_tiers.sql");
+    // The rest of the migrations too: seedDefaults below writes against the
+    // CURRENT schema, and the 0006 replay deliberately stopped short of it.
+    await applySchema((name) => name.slice(0, 4) > "0006");
     // Boxes, so there is something to pack. Re-seeding also proves the
     // TypeScript defaults do not duplicate what the migration just inserted.
     const { seedDefaults } = await import("../../src/config/seed.js");

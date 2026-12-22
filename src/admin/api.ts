@@ -4,21 +4,24 @@ import { quoteShipment } from "../carrier/quote.js";
 import { buildSyntheticRequest, type SyntheticAddress } from "../carrier/synthetic.js";
 import {
   DEFAULT_MIXED_DISPLAY_NAME,
-  DEFAULT_ALLOWED_SHIPPING_STATES,
   DEFAULT_PLUG_DISPLAY_NAME,
-  DEFAULT_PLUG_TAG,
   DEFAULT_RATE_DESCRIPTION,
   getActiveProducts,
   getBoxes,
+  getPricingRules,
   getPricingTiers,
   getServices,
   getSettings,
   getShippingTags,
   getShopByDomain,
   parseRateMode,
+  setPricingRules,
   setPricingTiers,
   setShippingTags,
   tagPrecedence,
+  RULE_ACTIONS,
+  RULE_SCOPES,
+  type PricingRuleInput,
   type PricingTierInput,
 } from "../config/repo.js";
 import { normalizeStateCode, validatePricingTiers } from "../carrier/tiers.js";
@@ -78,12 +81,13 @@ adminApi.use("*", async (c, next) => {
 
 adminApi.get("/config", async (c) => {
   const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
-  const [boxes, services, settings, shop, pricingTiers] = await Promise.all([
+  const [boxes, services, settings, shop, pricingTiers, pricingRules] = await Promise.all([
     getBoxes(c.env.DB, shopId),
     getServices(c.env.DB, shopId),
     getSettings(c.env.DB, shopId),
     getShopByDomain(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN),
     getPricingTiers(c.env.DB, shopId),
+    getPricingRules(c.env.DB, shopId),
   ]);
 
   // The picker offers the stored vocabulary UNION whatever rules already use, so
@@ -120,6 +124,9 @@ adminApi.get("/config", async (c) => {
     services,
     settings,
     pricingTiers,
+    pricingRules,
+    ruleScopes: RULE_SCOPES,
+    ruleActions: RULE_ACTIONS,
     shippingTags,
     knownTags: shippingTags.map((t) => t.tag),
     upsServiceNames: UPS_SERVICE_NAMES,
@@ -144,6 +151,8 @@ interface BoxPayload {
   tareWeightLb: number;
   maxWeightLb: number | null;
   costHintCents: number | null;
+  /** False keeps the box out of the UPS request; a pricing rule prices it. */
+  upsPriced?: boolean;
   loadouts: Array<{ label?: string; items: Record<string, number> }>;
 }
 
@@ -172,8 +181,8 @@ adminApi.put("/boxes", async (c) => {
     const row = await c.env.DB.prepare(
       `INSERT INTO boxes
          (shop_id, name, sort_order, length_in, width_in, height_in,
-          tare_weight_lb, max_weight_lb, cost_hint_cents)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          tare_weight_lb, max_weight_lb, cost_hint_cents, ups_priced)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
       .bind(
         shopId,
@@ -185,6 +194,7 @@ adminApi.put("/boxes", async (c) => {
         Number(box.tareWeightLb) || 0,
         box.maxWeightLb === null ? null : Number(box.maxWeightLb),
         box.costHintCents === null ? null : Number(box.costHintCents),
+        box.upsPriced === false ? 0 : 1,
       )
       .first<{ id: number }>();
 
@@ -275,6 +285,26 @@ adminApi.put("/pricing-tiers", async (c) => {
   return c.json({ ok: true, pricingTiers: await getPricingTiers(c.env.DB, shopId) });
 });
 
+/**
+ * Rules are replaced wholesale, like boxes, services and tiers.
+ *
+ * Validated before the first write: a rule with an unknown scope or action
+ * would be stored happily and then silently never fire, which is the failure
+ * mode a pricing table can least afford.
+ */
+adminApi.put("/pricing-rules", async (c) => {
+  const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
+  const rules = await c.req.json<PricingRuleInput[]>();
+
+  if (!Array.isArray(rules)) return c.json({ error: "Expected an array of rules" }, 400);
+
+  const problems = validatePricingRules(rules);
+  if (problems.length > 0) return c.json({ error: problems.join(" ") }, 400);
+
+  await setPricingRules(c.env.DB, shopId, rules);
+  return c.json({ ok: true, pricingRules: await getPricingRules(c.env.DB, shopId) });
+});
+
 adminApi.put("/settings", async (c) => {
   const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
   const body = await c.req.json<Record<string, any>>();
@@ -282,12 +312,10 @@ adminApi.put("/settings", async (c) => {
   await c.env.DB.prepare(
     `UPDATE settings SET
        origin_json = ?, residential_default = ?, customer_classification = ?,
-       ups_env = ?, handling_fee_cents = ?, fallback_mode = ?,
+       ups_env = ?, fallback_mode = ?,
        fallback_cents_per_box = ?, unmatched_tag_behavior = ?,
        rate_mode = ?, test_mode_keyword = ?, rate_description = ?,
-       plug_flat_rate_cents = ?, plug_free_threshold_cents = ?, plug_tag = ?,
-       plug_display_name = ?, mixed_display_name = ?,
-       state_restriction_enabled = ?, allowed_shipping_states_json = ?
+       plug_display_name = ?, mixed_display_name = ?
      WHERE shop_id = ?`,
   )
     .bind(
@@ -297,7 +325,6 @@ adminApi.put("/settings", async (c) => {
         ? body.customerClassification
         : "01",
       body.upsEnv === "production" ? "production" : "cie",
-      Math.round(Number(body.handlingFeeCents) || 0),
       body.fallbackMode === "none" ? "none" : "flat_per_box",
       Math.round(Number(body.fallbackCentsPerBox) || 0),
       ["own_box", "ignore", "error"].includes(body.unmatchedTagBehavior)
@@ -310,15 +337,8 @@ adminApi.put("/settings", async (c) => {
       // A blank description would leave the rate with no explanatory line at
       // all, which is how the transit estimate came to be filling that space.
       String(body.rateDescription ?? "").trim() || DEFAULT_RATE_DESCRIPTION,
-      Math.max(0, Math.round(Number(body.plugFlatRateCents) || 0)),
-      Math.max(0, Math.round(Number(body.plugFreeThresholdCents) || 0)),
-      // A blank plug tag would match nothing and silently send plugs back
-      // through the box packer, so it falls back rather than storing empty.
-      String(body.plugTag ?? "").trim() || DEFAULT_PLUG_TAG,
       String(body.plugDisplayName ?? "").trim() || DEFAULT_PLUG_DISPLAY_NAME,
       String(body.mixedDisplayName ?? "").trim() || DEFAULT_MIXED_DISPLAY_NAME,
-      body.stateRestrictionEnabled ? 1 : 0,
-      JSON.stringify(normalizeStateList(body.allowedShippingStates)),
       shopId,
     )
     .run();
@@ -377,6 +397,12 @@ adminApi.post("/test-rate", async (c) => {
     // Which band priced it. The whole point of this screen is comparing our
     // price against a real label, and that comparison is per tier now.
     appliedTier: result.appliedTier,
+    // What each rule did, for the preview box in the Rules editor.
+    rules: {
+      applied: result.rules.applied,
+      blockedBy: result.rules.blockedBy,
+      buckets: result.rules.buckets,
+    },
     packages: result.packages,
     packing: {
       exact: result.packing.exact,
@@ -520,6 +546,76 @@ adminApi.post("/register", async (c) => {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * Reject a rules table that cannot price a shipment as written.
+ *
+ * Every problem here is one that would otherwise store cleanly and then do
+ * nothing, or do the wrong thing, at checkout -- the worst class of bug for a
+ * pricing table, because it looks configured.
+ */
+function validatePricingRules(rules: PricingRuleInput[]): string[] {
+  const errors: string[] = [];
+
+  for (const [index, rule] of rules.entries()) {
+    const where = rule.name?.trim() ? `"${rule.name.trim()}"` : `rule ${index + 1}`;
+
+    if (!rule.name?.trim()) errors.push(`Every rule needs a name (rule ${index + 1}).`);
+    if (!RULE_SCOPES.includes(rule.scope)) {
+      errors.push(`${where}: unknown scope "${rule.scope}".`);
+    }
+    if (!RULE_ACTIONS.includes(rule.action)) {
+      errors.push(`${where}: unknown action "${rule.action}".`);
+    }
+    if (rule.scope !== "order" && !rule.scopeValue?.trim()) {
+      errors.push(`${where}: a ${rule.scope} rule needs a ${rule.scope} to act on.`);
+    }
+    if (!Number.isFinite(Number(rule.actionValue))) {
+      errors.push(`${where}: action value is not a number.`);
+    }
+    // A percent given as 10 rather than 0.1 would multiply a price by eleven.
+    if (rule.action === "percent" && Math.abs(Number(rule.actionValue)) > 1) {
+      errors.push(
+        `${where}: percent takes a fraction, so 0.1 for +10%. ${rule.actionValue} would ` +
+          `multiply the price by ${(1 + Number(rule.actionValue)).toFixed(1)}.`,
+      );
+    }
+    for (const [label, value] of [
+      ["active_from", rule.activeFrom],
+      ["active_to", rule.activeTo],
+    ] as const) {
+      if (value && !/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)) {
+        errors.push(`${where}: ${label} must be MM-DD, got "${value}".`);
+      }
+    }
+    // Half a window silently matches all year, which reads as "always on".
+    if (Boolean(rule.activeFrom) !== Boolean(rule.activeTo)) {
+      errors.push(`${where}: a date window needs both ends, or neither.`);
+    }
+    for (const [label, states] of [
+      ["states_in", rule.statesIn],
+      ["states_not_in", rule.statesNotIn],
+    ] as const) {
+      for (const state of states ?? []) {
+        if (!/^[A-Z]{2}$/.test(normalizeStateCode(state))) {
+          errors.push(`${where}: ${label} contains "${state}", not a two-letter state code.`);
+        }
+      }
+    }
+    if (rule.statesIn && rule.statesNotIn) {
+      errors.push(`${where}: set states_in or states_not_in, not both.`);
+    }
+    if (
+      rule.subtotalMinCents !== null &&
+      rule.subtotalMaxCents !== null &&
+      rule.subtotalMinCents > rule.subtotalMaxCents
+    ) {
+      errors.push(`${where}: subtotal minimum is above its maximum, so it can never match.`);
+    }
+  }
+
+  return [...new Set(errors)];
+}
+
 /** Config problems worth surfacing before they silently break checkout. */
 function validateConfig(
   boxes: ReturnType<typeof getBoxes> extends Promise<infer T> ? T : never,
@@ -565,21 +661,6 @@ function describe(items: Record<string, number>): string {
   return Object.entries(items)
     .map(([tag, qty]) => `${qty} x ${tag}`)
     .join(" + ");
-}
-
-/**
- * Clean a submitted state list: normalised, deduped, two-letter codes only.
- *
- * An unparseable or empty list falls back to the default rather than storing
- * nothing -- an empty allow-list with the restriction ON would close the store
- * to every state, which is a worse failure than ignoring a bad edit.
- */
-function normalizeStateList(value: unknown): string[] {
-  if (!Array.isArray(value)) return DEFAULT_ALLOWED_SHIPPING_STATES;
-  const cleaned = [
-    ...new Set(value.map(normalizeStateCode).filter((code) => /^[A-Z]{2}$/.test(code))),
-  ];
-  return cleaned.length > 0 ? cleaned : DEFAULT_ALLOWED_SHIPPING_STATES;
 }
 
 function parse(value: unknown): unknown {

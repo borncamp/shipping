@@ -521,7 +521,6 @@ describe("admin API", () => {
         residentialDefault: false,
         customerClassification: "04",
         upsEnv: "production",
-        handlingFeeCents: 250,
         fallbackMode: "none",
         fallbackCentsPerBox: 3000,
         unmatchedTagBehavior: "error",
@@ -532,7 +531,6 @@ describe("admin API", () => {
       residentialDefault: false,
       customerClassification: "04",
       upsEnv: "production",
-      handlingFeeCents: 250,
       fallbackMode: "none",
       unmatchedTagBehavior: "error",
     });

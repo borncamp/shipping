@@ -37,6 +37,14 @@ export interface BoxSpec {
    */
   costHintCents: number | null;
   loadouts: Loadout[];
+  /**
+   * False when a pricing rule sets this box's price instead of UPS.
+   *
+   * Such a box is kept out of the UPS request: UPS prices a shipment as one
+   * total across all packages, so leaving it in would fold its cost into that
+   * total and then charge it again by rule.
+   */
+  upsPriced?: boolean;
 }
 
 /** One physical item to be packed. Cart quantities are expanded into one unit each. */

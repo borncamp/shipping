@@ -123,74 +123,68 @@ invisible to the shopper. Its name is the constant `FALLBACK_SERVICE_NAME` in
 [src/carrier/quote.ts](src/carrier/quote.ts); keep it in step with
 `display_name` when the ship window changes.
 
-### Plugs
+### Pricing rules
 
-Plugs do not go through the box packer or UPS at all. They are light seedlings in
-trays, so a published rate for a box they don't really travel in was a poor proxy
-for what shipping them costs. Instead:
+Everything that adjusts a price after the UPS pipeline is a row in
+`pricing_rules`, edited on the **Rules** tab. Packing, live UPS rates, box
+definitions, services and destination tiers are untouched by rules — rules only
+move the amounts that pipeline produced, which keeps "did the tier change?" and
+"did a rule change?" separable when a price looks wrong.
 
-```
-plug subtotal  = sum(unit price x quantity) for plug-tagged lines only
-plug charge    = subtotal < plugFreeThresholdCents ? plugFlatRateCents : 0
-```
+Each rule has a **scope** (what it acts on), optional **match conditions** (all
+present ones must hold), and an **action**:
 
-Defaults are $14.00 flat, free at $49.00. **Only plug lines count toward the
-threshold** — $200 of trees alongside $30 of plugs still pays the flat rate,
-because the threshold is about plug volume, not order value.
-
-No pricing tier, `percentAdjust`, `flatAdjust`, `minPrice` or handling fee
-touches the plug charge; there is no published rate for them to adjust. On a
-mixed cart the charge is added to the finished woody price, after all of that
-has been applied.
-
-What checkout shows:
-
-| Cart | Rate |
+| Scope | Acts on |
 |---|---|
-| Plugs only | `plugDisplayName`, price = plug charge (including $0) |
-| Woody only | unchanged — `service_config.display_name`, UPS-derived |
-| Mixed | `mixedDisplayName`, price = woody price + plug charge |
+| `tag` | lines carrying a shipping tag |
+| `box` | a named box, or `*` for every UPS-priced box |
+| `order` | the whole cart |
 
-If UPS fails, the woody half falls back to the flat per-box estimate and the plug
-charge is still added — it never depended on UPS. A plug-only cart never calls
-UPS and never reaches the fallback.
+| Action | Effect |
+|---|---|
+| `flat_per_box` / `flat_per_item` / `flat_per_order` | add cents, × boxes / × items / once |
+| `percent` | fraction of the scope's current amount (`0.1` = +10%) |
+| `set_price` | replace the scope's amount |
+| `free` | the scope's amount becomes 0 |
+| `min_price` / `max_price` | clamp the scope's amount |
+| `block` | return no rates at all, for the whole cart |
 
-"Plug box 10x10x6" remains in the box table but is no longer used by the plug
-path. The plug tag is matched even if that box is disabled, so turning it off
-cannot silently send plugs back through the packer.
+Conditions: `states_in` / `states_not_in`, `tiers_in`, a recurring `MM-DD`
+window (`active_from`/`active_to`, read in **America/New_York**, wrapping the
+new year when the start is after the end), and `subtotal_min_cents` /
+`subtotal_max_cents` computed over the rule's own scope.
 
-### Seasonal shipping restriction
+Rules run in **priority order, lowest first**, ties broken by id. A `block` is
+evaluated before the UPS call, so a refused destination costs no round trip.
 
-Past a point in the season the store stops shipping to Japanese beetle quarantine
-states. **Settings → Seasonal shipping restriction** turns that on, and it
-applies to **every cart — trees, shrubs and plugs alike**.
+The **Preview** box on the Rules tab prices a cart through the live pipeline and
+lists what each rule did, from and to — so a change can be checked before a
+customer finds it.
 
-It is a quarantine boundary, not a transit-time one. Under the [U.S. Domestic
-Japanese Beetle Harmonization Plan](https://www.nationalplantboard.org/uploads/1/3/6/7/136771235/u.s._domestic_japanese_beetle_domestic_harmonization_plan_update_dec_2024.pdf),
-Category 1 states (AZ, CA, HI, ID, NV, OR, UT, WA) treat the beetle as a
-quarantine pest and Category 2 states regulate it; both require a Japanese Beetle
-Compliance Agreement for host material arriving from an infested state. Buffalo
-is in New York — Category 3, generally infested and unregulated — so everything
-shipped from here is host material from an infested origin. A tree is as much
-host material as a tray of plugs, which is why the restriction ignores cart
-contents.
+#### Boxes priced by rule, not UPS
 
-When on, a destination outside `allowedShippingStates` gets **no shipping option
-at all**. The check runs before anything else in the pipeline, so a closed
-destination costs neither a UPS call nor a Shopify tag lookup.
+A box can be marked **priced by a pricing rule** on the Boxes tab. Such a box is
+kept out of the UPS request — UPS prices a shipment as one total across all its
+packages, so leaving it in would fold its cost into that total and then charge it
+again by rule.
 
-The default list is 31 states: broadly Categories 3 and 4, where the beetle has
-no regulatory significance. It excludes all eight Category 1 states and every
-Category 2 state except NM and SD. It defaults to **off**, because switching it
-on withholds rates across roughly twenty states — California and Texas among
-them — and should be deliberate.
+That is how plugs work: they pack into "Plug box 10x10x6" like anything else, and
+the box is priced flat because it costs about the same to ship every time. The
+admin warns if a rule-priced box has no enabled rule, since it would otherwise
+ship for nothing.
 
-Category membership is revised periodically, so re-check the plan against this
-list each season rather than assuming it still holds.
+#### What ships today
 
-A state can have a pricing tier and still be closed: the restriction wins. An
-empty allow-list is refused rather than saved, since it would close the store
-everywhere.
+| Rule | Priority | Effect |
+|---|---|---|
+| Japanese beetle season restriction | 0 | blocks every cart to a state outside the 31 listed, June 1 – Oct 31 |
+| Plug box flat rate | 10 | $14.00 per plug box |
+| Plug free shipping | 20 | free once plug merchandise in the box reaches $49.00 |
+| Box packing fee | 30 | $5.50 per UPS-priced box |
+| Handling | 40 | $0.00, a placeholder where the old handling fee lived |
+
+The beetle rule is seasonal: it does nothing in winter and starts refusing
+quarantine states on June 1 with no human action.
 
 ## Claude connector (MCP)
 
@@ -315,7 +309,7 @@ which profiles are currently attached, so you can always tell.
 ./deploy.sh dev         # run locally against a local D1
 ./deploy.sh logs        # tail production logs
 
-npm test                # all 516 tests
+npm test                # all 547 tests
 npm run test:unit       # pure logic only, ~1s
 npm run test:workers    # D1-backed integration, runs in workerd
 npm run typecheck
@@ -330,7 +324,7 @@ conventions worth keeping.
 src/packing/    pure packing engine — no I/O, fully unit-tested
 src/ups/        OAuth, Rating API request building and response parsing
 src/shopify/    admin GraphQL client, tag cache, webhooks, registration
-src/carrier/    the quote pipeline (packing -> UPS -> pricing -> fallback)
+src/carrier/    the quote pipeline (packing -> UPS -> tier -> rules -> fallback)
 src/admin/      session auth, config JSON API, coverage report
 src/mcp/        the Claude connector: JSON-RPC transport, auth, and two tools
 public/         the admin UI, a single self-contained HTML file

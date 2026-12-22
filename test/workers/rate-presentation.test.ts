@@ -160,9 +160,11 @@ describe("pricing is untouched by the wording change", () => {
   it("still applies the destination tier", async () => {
     http.rating.body = upsRateResponse({ "03": 100 });
 
-    expect((await quote("NY", "12211"))[0]!.total_price).toBe("5600"); // Near, 56%
-    expect((await quote("NC", "27601"))[0]!.total_price).toBe("5100"); // Mid, 51%
-    expect((await quote("TX", "75201"))[0]!.total_price).toBe("4800"); // Far, 48%
+    // Each tier's share of the $100 published rate, plus the 550 per-box fee
+    // the rules table adds for the one box.
+    expect((await quote("NY", "12211"))[0]!.total_price).toBe("6150"); // Near 5600 + 550
+    expect((await quote("NC", "27601"))[0]!.total_price).toBe("5650"); // Mid  5100 + 550
+    expect((await quote("TX", "75201"))[0]!.total_price).toBe("5350"); // Far  4800 + 550
   });
 });
 
@@ -214,6 +216,6 @@ describe("admin settings round-trip", () => {
 
     expect(saved.rateMode).toBe(before.rateMode);
     expect(saved.fallbackCentsPerBox).toBe(before.fallbackCentsPerBox);
-    expect(saved.handlingFeeCents).toBe(before.handlingFeeCents);
+    expect(saved.unmatchedTagBehavior).toBe(before.unmatchedTagBehavior);
   });
 });

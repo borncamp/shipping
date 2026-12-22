@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCacheMemo } from "../../src/config/cache.js";
 import { writeTags } from "../../src/shopify/tags.js";
 import { installFetchStub, type FetchStub } from "./fetch-stub.js";
-import { carrierPayload, resetDatabase, seedShop, upsRateResponse } from "./helpers.js";
+import {
+  carrierPayload,
+  resetDatabase,
+  seedPlugBox,
+  seedShop,
+  upsRateResponse,
+} from "./helpers.js";
 
 /**
  * The MCP tools, driven through the real HTTP endpoint.
@@ -139,7 +145,8 @@ describe("quote", () => {
     // Near 56%, Mid 51%, Far 48% of the $100 published rate. Alaska is in no
     // tier, so it falls through to the service's own percentAdjust, which a
     // fresh install seeds at 0 — hence the full $100, not a tiered discount.
-    expect(output.quotes.map((q: any) => q.rates[0].priceCents)).toEqual([5600, 5100, 4800, 10000]);
+    // Each plus the 550 per-box fee, which is a rule and so applies to all.
+    expect(output.quotes.map((q: any) => q.rates[0].priceCents)).toEqual([6150, 5650, 5350, 10550]);
   });
 
   it("preserves destination order under concurrency", async () => {
@@ -207,7 +214,7 @@ describe("quote", () => {
     });
 
     expect(output.quotes[0].boxes[0].contents).toEqual(["small_tree"]);
-    expect(output.quotes[0].rates[0].priceCents).toBe(5600);
+    expect(output.quotes[0].rates[0].priceCents).toBe(6150); // 5600 + 550 box fee
   });
 });
 
@@ -348,39 +355,42 @@ function zipPlace(zip: string): { state: string; city: string } {
   );
 }
 
-describe("plug reporting", () => {
-  it("reports the plug working separately from the UPS and box figures", async () => {
+describe("rule reporting", () => {
+  it("lists the rules that fired, with what each one moved", async () => {
+    await seedPlugBox(shopId);
+
     const { output } = await callTool("quote", {
       items: [{ tag: "plug", quantity: 6, weightLb: 0.2, priceCents: 500 }],
       destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
     });
 
     const quote = output.quotes[0];
-    expect(quote.plugs).toEqual({
-      subtotalCents: 3000,
-      freeThresholdCents: 4900,
-      freeThresholdMet: false,
-      chargeCents: 1400,
-      mixedWithWoody: false,
-    });
-    // Nothing from the UPS side, because the plug path never goes there.
-    expect(quote.upsPublishedRate).toBeNull();
-    expect(quote.tierApplied).toBeNull();
-    expect(quote.boxes).toEqual([]);
+    expect(quote.rulesApplied.map((r: any) => [r.name, r.changedBy])).toEqual([
+      ["Plug box flat rate", 1400],
+      ["Handling", 0],
+    ]);
     expect(quote.rates[0].priceCents).toBe(1400);
+    // The plug box is priced by rule, so UPS never saw it.
+    expect(quote.upsPublishedRate).toBeNull();
+    expect(quote.boxes[0].upsPriced).toBe(false);
   });
 
-  it("reports the threshold being met", async () => {
+  it("shows the free-shipping rule overriding the flat rate", async () => {
+    await seedPlugBox(shopId);
+
     const { output } = await callTool("quote", {
-      items: [{ tag: "plug", quantity: 1, weightLb: 0.2, priceCents: 4900 }],
+      items: [{ tag: "plug", quantity: 10, weightLb: 0.2, priceCents: 500 }],
       destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
     });
 
-    expect(output.quotes[0].plugs).toMatchObject({ freeThresholdMet: true, chargeCents: 0 });
+    const names = output.quotes[0].rulesApplied.map((r: any) => r.name);
+    expect(names).toContain("Plug box flat rate");
+    expect(names).toContain("Plug free shipping");
     expect(output.quotes[0].rates[0].priceCents).toBe(0);
   });
 
   it("shows both halves of a mixed cart", async () => {
+    await seedPlugBox(shopId);
     http.rating.body = upsRateResponse({ "03": 100 });
 
     const { output } = await callTool("quote", {
@@ -392,32 +402,35 @@ describe("plug reporting", () => {
     });
 
     const quote = output.quotes[0];
-    expect(quote.plugs).toMatchObject({ subtotalCents: 3000, chargeCents: 1400, mixedWithWoody: true });
     expect(quote.upsPublishedRate).toBe(100);
     expect(quote.tierApplied).toBe("Near");
-    // 5600 woody + 1400 plug, and the boxes hold only the tree.
-    expect(quote.rates[0].priceCents).toBe(7000);
-    expect(quote.boxes.flatMap((b: any) => b.contents)).toEqual(["small_tree"]);
+    // 5600 after the Near tier, + 550 for its box, + 1400 for the plug box.
+    expect(quote.rates[0].priceCents).toBe(7550);
+    expect(quote.boxes.map((b: any) => b.upsPriced)).toEqual([true, false]);
   });
 
-  it("reports null plugs for a woody-only cart", async () => {
+  it("reports an empty rule list for a cart nothing matches", async () => {
     http.rating.body = upsRateResponse({ "03": 100 });
+    await env.DB.prepare(`DELETE FROM pricing_rules WHERE shop_id = ?`).bind(shopId).run();
 
     const { output } = await callTool("quote", {
       items: [{ tag: "small_tree", quantity: 1, weightLb: 5 }],
       destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
     });
 
-    expect(output.quotes[0].plugs).toBeNull();
-    expect(output.quotes[0].stateBlocked).toBeNull();
+    expect(output.quotes[0].rulesApplied).toEqual([]);
+    expect(output.quotes[0].blockedBy).toBeNull();
+    expect(output.quotes[0].rates[0].priceCents).toBe(5600);
   });
 
-  it("reports a seasonal state block as the reason for no rates", async () => {
+  it("names the blocking rule when one refuses the destination", async () => {
+    http.rating.body = upsRateResponse({ "03": 100 });
+    // The seeded beetle rule only fires June to October; force the window open.
     await env.DB.prepare(
-      `UPDATE settings SET state_restriction_enabled = 1 WHERE shop_id = ?`,
+      `UPDATE pricing_rules SET active_from = NULL, active_to = NULL
+       WHERE shop_id = ? AND name = 'Japanese beetle season restriction'`,
     ).bind(shopId).run();
 
-    // Trees, not plugs: the restriction is shop-wide.
     const { output } = await callTool("quote", {
       items: [{ tag: "small_tree", quantity: 1, weightLb: 5 }],
       destinations: [{ state: "CA", zip: "95210", city: "Stockton" }],
@@ -425,26 +438,36 @@ describe("plug reporting", () => {
 
     const quote = output.quotes[0];
     expect(quote.rates).toEqual([]);
-    expect(quote.stateBlocked).toContain("CA");
-    expect(quote.stateBlocked).toContain("seasonal shipping restriction");
+    expect(quote.blockedBy).toBe("Japanese beetle season restriction");
+    expect(quote.blockReason).toContain("quarantine");
   });
 });
 
-describe("get_config plug settings", () => {
-  it("restates the plug rule rather than leaving loose settings keys", async () => {
+describe("get_config pricing rules", () => {
+  it("returns the rules table in full, with a readable summary per rule", async () => {
     const { output } = await callTool("get_config");
 
-    expect(output.plugPricing).toMatchObject({
-      tag: "plug",
-      flatRateCents: 1400,
-      freeThresholdCents: 4900,
-      displayName: "First Week of May - UPS",
-    });
-    expect(output.plugPricing.howItWorks).toContain("skip box packing and UPS");
+    const byName = Object.fromEntries(output.pricingRules.map((r: any) => [r.name, r]));
+    expect(Object.keys(byName).sort()).toEqual([
+      "Box packing fee",
+      "Handling",
+      "Japanese beetle season restriction",
+      "Plug box flat rate",
+      "Plug free shipping",
+    ]);
+    expect(byName["Plug box flat rate"].action).toBe("flat_per_box");
+    expect(byName["Plug box flat rate"].actionValue).toBe(1400);
+    expect(byName["Box packing fee"].enabled).toBe(true);
+    expect(byName["Japanese beetle season restriction"].summary).toContain("06-01 to 10-31");
+    expect(output.rulesHowItWorks.join(" ")).toContain("after packing, UPS and the destination tier");
+  });
 
-    // Reported separately, because it is not a plug rule.
-    expect(output.shippingRestriction.enabled).toBe(false);
-    expect(output.shippingRestriction.allowedStates).toHaveLength(31);
-    expect(output.shippingRestriction.howItWorks).toContain("ships anywhere");
+  it("says which boxes UPS prices", async () => {
+    await seedPlugBox(shopId);
+    const { output } = await callTool("get_config");
+
+    const plugBox = output.boxes.find((b: any) => b.name === "Plug box 10x10x6");
+    expect(plugBox.upsPriced).toBe(false);
+    expect(output.boxes.filter((b: any) => b.upsPriced).length).toBeGreaterThan(0);
   });
 });

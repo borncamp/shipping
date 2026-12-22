@@ -79,6 +79,91 @@ export const DEFAULT_PRICING_TIERS: Array<{
   },
 ];
 
+/**
+ * The pricing rules a fresh install starts with.
+ *
+ * Mirrors migration 0009, which seeds the same rows for shops that already
+ * existed. Without this a new shop would have an empty rules table and plugs
+ * would be packed into a box nothing prices.
+ */
+export const DEFAULT_PRICING_RULES: Array<{
+  name: string;
+  enabled: boolean;
+  priority: number;
+  scope: "tag" | "box" | "order";
+  scopeValue: string | null;
+  statesNotIn?: string[];
+  activeFrom?: string;
+  activeTo?: string;
+  subtotalMinCents?: number;
+  action: string;
+  actionValue: number;
+  displayNameOverride?: string;
+  notes: string;
+}> = [
+  {
+    name: "Japanese beetle season restriction",
+    enabled: true,
+    priority: 0,
+    scope: "order",
+    scopeValue: null,
+    statesNotIn: [
+      "CT", "DE", "DC", "FL", "GA", "IL", "IN", "IA", "KY", "LA", "ME", "MD",
+      "MA", "MI", "MN", "MO", "NH", "NJ", "NM", "NY", "NC", "OH", "PA", "RI",
+      "SC", "SD", "TN", "VT", "VA", "WV", "WI",
+    ],
+    activeFrom: "06-01",
+    activeTo: "10-31",
+    action: "block",
+    actionValue: 0,
+    notes:
+      "Blocks every cart to a state outside the listed set, June 1 to October 31. " +
+      "Applies to trees and shrubs as much as plugs: a quarantine covers host material.",
+  },
+  {
+    name: "Plug box flat rate",
+    enabled: true,
+    priority: 10,
+    scope: "box",
+    scopeValue: "Plug box 10x10x6",
+    action: "flat_per_box",
+    actionValue: 1400,
+    displayNameOverride: "First Week of May - UPS",
+    notes: "Priced flat instead of through UPS. Per box: two boxes cost twice.",
+  },
+  {
+    name: "Plug free shipping",
+    enabled: true,
+    priority: 20,
+    scope: "box",
+    scopeValue: "Plug box 10x10x6",
+    subtotalMinCents: 4900,
+    action: "free",
+    actionValue: 0,
+    notes: "Subtotal is over the lines inside this box, so tree value never counts.",
+  },
+  {
+    name: "Box packing fee",
+    enabled: true,
+    priority: 30,
+    scope: "box",
+    scopeValue: "*",
+    action: "flat_per_box",
+    actionValue: 550,
+    notes: "UPS-priced boxes only. Added after the tier, so never scaled by it.",
+  },
+  {
+    name: "Handling",
+    enabled: true,
+    priority: 40,
+    scope: "order",
+    scopeValue: null,
+    action: "flat_per_order",
+    actionValue: 0,
+    notes: "Replaces settings.handling_fee_cents, which was zero in production.",
+  },
+];
+
 export async function ensureShop(
   db: D1Database,
   shopDomain: string,
@@ -165,6 +250,41 @@ export async function seedDefaults(db: D1Database, shopId: number): Promise<void
     );
   });
   if (stateInserts.length > 0) await db.batch(stateInserts);
+
+  const ruleCount = await db
+    .prepare(`SELECT COUNT(*) AS n FROM pricing_rules WHERE shop_id = ?`)
+    .bind(shopId)
+    .first<{ n: number }>();
+  if ((ruleCount?.n ?? 0) === 0) {
+    await db.batch(
+      DEFAULT_PRICING_RULES.map((rule) =>
+        db
+          .prepare(
+            `INSERT INTO pricing_rules
+               (shop_id, name, enabled, priority, scope, scope_value,
+                states_not_in_json, active_from, active_to, subtotal_min_cents,
+                action, action_value, display_name_override, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            shopId,
+            rule.name,
+            rule.enabled ? 1 : 0,
+            rule.priority,
+            rule.scope,
+            rule.scopeValue,
+            rule.statesNotIn ? JSON.stringify(rule.statesNotIn) : null,
+            rule.activeFrom ?? null,
+            rule.activeTo ?? null,
+            rule.subtotalMinCents ?? null,
+            rule.action,
+            rule.actionValue,
+            rule.displayNameOverride ?? null,
+            rule.notes,
+          ),
+      ),
+    );
+  }
 
   const boxCount = await db
     .prepare(`SELECT COUNT(*) AS n FROM boxes WHERE shop_id = ?`)

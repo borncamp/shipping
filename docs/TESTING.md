@@ -28,8 +28,7 @@ src/ups/rating.test.ts            request building, response parsing
 src/ups/hosts.test.ts             CIE vs production selection
 src/carrier/pricing.test.ts       the calibration formula, incl. zone tiers
 src/carrier/tiers.test.ts         state -> tier lookup and tier validation
-src/carrier/plugs.test.ts         the flat plug rule and its threshold boundary
-src/carrier/restrictions.test.ts  the seasonal shipping restriction, shop-wide
+src/carrier/rules.test.ts         the rules engine: actions, conditions, ordering, seasons
 src/mcp/rpc.test.ts               JSON-RPC: versions, notifications, tool errors
 src/mcp/auth.test.ts              header token parsing, and closed-by-default
 src/admin/auth.test.ts            session signing, expiry, cookies
@@ -50,7 +49,9 @@ test/workers/pricing-tiers.test.ts zone tiers end to end, incl. the 0006 upgrade
 test/workers/rate-presentation.test.ts what checkout shows: wording, and no delivery dates
 test/workers/mcp-auth.test.ts     every refusal is a 404, and no secret in a URL
 test/workers/mcp-quote.test.ts    quote == the carrier callback, for one request
-test/workers/plug-pricing.test.ts plugs end to end: plug-only, mixed, fallback, restriction
+test/workers/pricing-snapshot.test.ts what the app charged BEFORE the rules engine
+test/workers/pricing-rules.test.ts rules end to end: box fee, seasons, priority, admin API
+test/workers/migrations.test.ts   migration files survive the harness splitter
 test/workers/shopify-auth.test.ts client credentials grant, token caching
 test/workers/helpers.ts           schema reset, seeding, payload builders
 test/workers/fetch-stub.ts        per-test control of outbound HTTP
@@ -89,17 +90,29 @@ Tests assert on the response body Shopify actually receives, and one serialises
 each rate and greps it for transit wording, so a future field cannot reintroduce
 an estimate by a path nobody thought to assert on.
 
-**The seasonal restriction is shop-wide.** The tests assert the case that
-distinguishes it from a plug rule: a TREES-ONLY cart to a closed state gets no
-rates either. An earlier draft had it blocking only carts containing plugs, which
-was wrong, so that asymmetry is now pinned in both directions.
+**The snapshot comes first.** `pricing-snapshot.test.ts` was written against the
+old hard-coded settings and committed before any of them were touched, so it is a
+record rather than a restatement of whatever the new engine does. Literal cents,
+never derived: a snapshot sharing a helper with the implementation would move
+when the implementation moved, which is the one thing it must not do. The rules
+engine has to reproduce all eleven with the per-box fee disabled.
 
-**The plug rule.** Plugs bypass packing and UPS entirely, so the tests assert the
-absences as well as the price: zero UPS rating calls and zero UPS token fetches
-on a plug-only cart, nothing in the packing result, and the charge surviving a
-UPS outage. The $49.00 threshold boundary is pinned at exactly the threshold and
-one cent below it, since ">= free" versus "> free" is a one-character difference
-nobody notices until a customer does.
+**Absences are asserted, not just prices.** A rule-priced box must not reach UPS,
+so the tests check for zero rating calls and zero UPS token fetches; a blocked
+destination must cost no round trip either. Those are the failures that would
+otherwise show up only as a bill.
+
+**Boundaries get pinned on both sides.** The $49 free-shipping threshold is
+tested at exactly the threshold and one cent below, since ">= free" versus
+"> free" is a one-character difference nobody notices until a customer does.
+Season windows are tested on both endpoints and in both directions, including
+the wrap-around case.
+
+**The migration files themselves are tested.** `applySchema` splits on ";" and
+strips from "--", both without regard for string literals, so a migration can be
+valid SQL and still be mis-applied by the harness. That bit twice, each time as a
+SQLITE_ERROR across dozens of unrelated tests. `migrations.test.ts` now splits
+exactly as the harness does and asserts the quotes still balance.
 
 **The failure modes.** UPS timing out, UPS erroring, OAuth failing, the tag
 lookup failing, the rate log write failing — each has a test asserting the

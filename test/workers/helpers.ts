@@ -38,16 +38,27 @@ export async function applySchema(only?: (name: string) => boolean): Promise<voi
   }
 }
 
-async function runStatements(sql: string): Promise<void> {
-  const statements = sql
+/**
+ * Statements this helper would produce, for checking them before they run.
+ *
+ * Exported because the splitting is naive -- ";" ends a statement and "--" ends
+ * a line, both regardless of string literals -- so a migration that is valid
+ * SQL can still be mis-applied here. That has bitten twice, each time as a
+ * SQLITE_ERROR across dozens of unrelated tests rather than anything pointing
+ * at the cause.
+ */
+export function splitStatements(sql: string): string[] {
+  return sql
     .split("\n")
     .map((line) => line.replace(/--.*$/, ""))
     .join("\n")
     .split(";")
-    .map((s) => s.trim())
+    .map((statement) => statement.trim())
     .filter(Boolean);
+}
 
-  for (const statement of statements) {
+async function runStatements(sql: string): Promise<void> {
+  for (const statement of splitStatements(sql)) {
     await env.DB.prepare(statement).run();
   }
 }
@@ -82,6 +93,35 @@ export async function seedShop(domain = "test-shop.myshopify.com"): Promise<{
   const { ensureShop } = await import("../../src/config/seed.js");
   const { shopId, callbackToken } = await ensureShop(env.DB, domain);
   return { shopId, callbackToken };
+}
+
+/**
+ * The plug box, as production has it: holds 10, priced by rule not by UPS.
+ *
+ * `seedDefaults` ships only the two worked-example boxes, so a test that cares
+ * how plugs are priced has to add this. Production grew it through the admin.
+ */
+export async function seedPlugBox(shopId: number, name = "Plug box 10x10x6"): Promise<void> {
+  const box = await env.DB.prepare(
+    `INSERT INTO boxes
+       (shop_id, name, sort_order, length_in, width_in, height_in,
+        tare_weight_lb, max_weight_lb, ups_priced)
+     VALUES (?, ?, 99, 10, 10, 6, 1, 150, 0) RETURNING id`,
+  )
+    .bind(shopId, name)
+    .first<{ id: number }>();
+
+  const loadout = await env.DB.prepare(
+    `INSERT INTO box_loadouts (box_id, sort_order) VALUES (?, 0) RETURNING id`,
+  )
+    .bind(box!.id)
+    .first<{ id: number }>();
+
+  await env.DB.prepare(
+    `INSERT INTO box_loadout_items (loadout_id, tag, qty) VALUES (?, 'plug', 10)`,
+  )
+    .bind(loadout!.id)
+    .run();
 }
 
 /** Log in to the admin API and return a Cookie header value. */

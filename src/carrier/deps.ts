@@ -13,9 +13,11 @@
 import type { Env } from "../env.js";
 import {
   getBoxes,
+  getPricingRules,
   getPricingTiers,
   getServices,
   getSettings,
+  type PricingRule,
   type PricingTier,
   type ServiceConfig,
   type Settings,
@@ -30,6 +32,7 @@ export interface QuoteConfig {
   services: ServiceConfig[];
   settings: Settings;
   tiers: PricingTier[];
+  rules: PricingRule[];
 }
 
 /** The shop fields needed to quote. A subset of `Shop`, so a partial will do. */
@@ -73,13 +76,14 @@ export async function loadQuoteConfig(
   db: D1Database,
   shopId: number,
 ): Promise<QuoteConfig> {
-  const [boxes, services, settings, tiers] = await Promise.all([
+  const [boxes, services, settings, tiers, rules] = await Promise.all([
     getBoxes(db, shopId),
     getServices(db, shopId),
     getSettings(db, shopId),
     getPricingTiers(db, shopId),
+    getPricingRules(db, shopId),
   ]);
-  return { boxes, services, settings, tiers };
+  return { boxes, services, settings, tiers, rules };
 }
 
 export async function loadQuoteDeps(
@@ -111,6 +115,7 @@ export async function loadQuoteDeps(
     boxes: config.boxes,
     services: config.services,
     tiers: config.tiers,
+    rules: config.rules,
     adminClient,
     upsClientId: env.UPS_CLIENT_ID,
     upsClientSecret: env.UPS_CLIENT_SECRET,

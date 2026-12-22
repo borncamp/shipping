@@ -107,7 +107,7 @@
 </div>
 
 <script>
-const TABS = ["Boxes", "Coverage", "Services", "Settings", "Test Rate", "Logs"];
+const TABS = ["Boxes", "Coverage", "Services", "Rules", "Settings", "Test Rate", "Logs"];
 
 // A spread of cities for calibration, used as one-click presets for both ends of
 // the shipment. The postal code is what actually drives the UPS zone; the street
@@ -178,6 +178,18 @@ const el = (tag, props = {}, ...kids) => {
 };
 const money = (cents) => `$${(Number(cents) / 100).toFixed(2)}`;
 
+/** A labelled control. Shared by the Rules and Settings editors. */
+const field = (label, node) => el("div", {}, el("label", {}, label), node);
+
+/** A <select> bound to a value and a change handler. */
+const select = (value, options, onchange) => {
+  const node = el("select", { onchange: (e) => onchange(e.target.value) });
+  for (const [val, label] of options) {
+    node.append(el("option", { value: val, selected: val === value }, label));
+  }
+  return node;
+};
+
 // Tag autocomplete, shared by the loadout editor and the Test Rate cart.
 const datalist = el("datalist", { id: "known-tags" });
 document.body.append(datalist);
@@ -241,6 +253,7 @@ function render() {
   if (tab === "Boxes") view.replaceChildren(renderBoxes());
   else if (tab === "Coverage") view.replaceChildren(renderCoverage());
   else if (tab === "Services") view.replaceChildren(renderServices());
+  else if (tab === "Rules") view.replaceChildren(renderRules());
   else if (tab === "Settings") view.replaceChildren(renderSettings());
   else if (tab === "Test Rate") view.replaceChildren(renderTest());
   else view.replaceChildren(renderLogs());
@@ -281,7 +294,7 @@ function renderBoxes() {
       className: "act", onclick: () => {
         config.boxes.push({
           name: "New box", lengthIn: 24, widthIn: 12, heightIn: 12,
-          tareWeightLb: 1, maxWeightLb: 150, costHintCents: null, loadouts: [],
+          tareWeightLb: 1, maxWeightLb: 150, costHintCents: null, upsPriced: true, loadouts: [],
         });
         render();
       },
@@ -376,12 +389,25 @@ function boxCard(box, index) {
     num("heightIn", "Height (in)", "0.1"),
     num("tareWeightLb", "Tare (lb)", "0.1"),
     num("maxWeightLb", "Max wt (lb)", "0.1"),
-    num("costHintCents", "Cost hint (¢)"),
+    num("costHintCents", "Cost hint (\u00a2)"),
+    field("Priced by", select(String(box.upsPriced !== false),
+      [["true", "UPS"], ["false", "a pricing rule"]],
+      (v) => { box.upsPriced = v === "true"; render(); })),
     el("button", {
       className: "act tiny danger",
       onclick: () => { config.boxes.splice(index, 1); render(); },
     }, "Delete box"),
   ));
+  if (box.upsPriced === false) {
+    const pricing = (config.pricingRules ?? []).filter(
+      (r) => r.enabled && r.scope === "box" && r.scopeValue === box.name);
+    card.append(pricing.length > 0
+      ? el("p", { className: "hint" },
+          `Kept out of the UPS request. Priced by: ${pricing.map((r) => r.name).join(", ")}.`)
+      : el("div", { className: "warn" },
+          "Kept out of the UPS request, but NO enabled rule prices it \u2014 this box " +
+          "currently ships for nothing. Add a rule scoped to it on the Rules tab."));
+  }
 
   const dim = (box.lengthIn * box.widthIn * box.heightIn) / 139;
   card.append(el("p", { className: "hint" },
@@ -635,12 +661,325 @@ function renderServices() {
   return section;
 }
 
+// --- Rules ------------------------------------------------------------------
+
+let rulePreview = null;
+let rulePreviewForm = {
+  items: [{ tag: "small_tree", quantity: 1, priceCents: 9900 }],
+  destination: { address1: "100 Main St", city: "Albany", province: "NY", postal_code: "12211", country: "US" },
+};
+
+const ACTION_HELP = {
+  flat_per_box: "cents x boxes in scope",
+  flat_per_item: "cents x item quantity in scope",
+  flat_per_order: "cents, once",
+  percent: "fraction of the scope's current amount (0.1 = +10%)",
+  set_price: "replace the scope's amount with this many cents",
+  free: "the scope's amount becomes 0",
+  min_price: "raise the scope's amount to at least this",
+  max_price: "cap the scope's amount at this",
+  block: "return no rates at all, for the whole cart",
+};
+
+function renderRules() {
+  const rules = config.pricingRules;
+  const section = el("section");
+
+  section.append(el("p", { className: "hint" },
+    "Rules run after packing, UPS and the destination tier \u2014 they never change any " +
+    "of those, only the amounts those produced. Lower priority runs first. A box marked " +
+    "\u201cpriced by rule\u201d on the Boxes tab is kept out of the UPS request and " +
+    "priced only here, which is how the plug box works."));
+
+  const table = el("table");
+  table.append(el("thead", {}, el("tr", {},
+    el("th", {}, "On"), el("th", {}, "Pri"), el("th", {}, "Name"), el("th", {}, "Scope"),
+    el("th", {}, "When"), el("th", {}, "Action"), el("th", {}, "Value"), el("th", {}))));
+
+  const body = el("tbody");
+  rules.forEach((rule, index) => {
+    const when = [];
+    if (rule.statesIn?.length) when.push(`in ${rule.statesIn.join(",")}`);
+    if (rule.statesNotIn?.length) when.push(`not in ${rule.statesNotIn.length} states`);
+    if (rule.tiersIn?.length) when.push(`tier ${rule.tiersIn.join(",")}`);
+    if (rule.activeFrom) when.push(`${rule.activeFrom}\u2192${rule.activeTo}`);
+    if (rule.subtotalMinCents != null) when.push(`\u2265${money(rule.subtotalMinCents)}`);
+    if (rule.subtotalMaxCents != null) when.push(`\u2264${money(rule.subtotalMaxCents)}`);
+
+    body.append(el("tr", { style: rule.enabled ? "" : "opacity:.5" },
+      el("td", {}, el("input", {
+        type: "checkbox", checked: rule.enabled,
+        onchange: (e) => { rule.enabled = e.target.checked; render(); },
+      })),
+      el("td", {}, el("input", {
+        type: "number", value: rule.priority, style: "width:58px",
+        oninput: (e) => { rule.priority = Number(e.target.value) || 0; },
+        onchange: () => { config.pricingRules.sort((a, b) => a.priority - b.priority); render(); },
+      })),
+      el("td", {}, el("input", {
+        value: rule.name, style: "width:170px",
+        oninput: (e) => { rule.name = e.target.value; },
+      })),
+      el("td", {}, ruleScopeEditor(rule)),
+      el("td", {}, el("span", { className: "status" }, when.join(" \u00b7 ") || "always")),
+      el("td", {}, select(rule.action, config.ruleActions.map((a) => [a, a]),
+        (v) => { rule.action = v; render(); })),
+      el("td", {}, ["free", "block"].includes(rule.action) ? el("span", { className: "status" }, "\u2014")
+        : el("input", {
+            type: "number", step: rule.action === "percent" ? "0.01" : "1",
+            value: rule.actionValue, style: "width:86px",
+            oninput: (e) => { rule.actionValue = Number(e.target.value) || 0; },
+          })),
+      el("td", {}, el("button", {
+        className: "act tiny danger",
+        onclick: () => { rules.splice(index, 1); render(); },
+      }, "\u00d7")),
+    ));
+
+    const detail = el("tr");
+    const cell = el("td", { colSpan: 8, style: "padding-top:0" });
+    cell.append(el("p", { className: "hint", style: "margin:0 0 6px" },
+      ACTION_HELP[rule.action] ?? ""));
+    cell.append(el("div", { className: "row" },
+      field("States (comma list)", el("input", {
+        value: (rule.statesIn ?? rule.statesNotIn ?? []).join(", "), style: "width:300px",
+        oninput: (e) => {
+          const states = parseStates(e.target.value);
+          const key = rule.statesNotIn ? "statesNotIn" : "statesIn";
+          rule[key] = states.length ? states : null;
+        },
+      })),
+      field("Match", select(rule.statesNotIn ? "not_in" : "in",
+        [["in", "only these states"], ["not_in", "every state EXCEPT these"]],
+        (v) => {
+          const states = rule.statesIn ?? rule.statesNotIn ?? null;
+          rule.statesIn = v === "in" ? states : null;
+          rule.statesNotIn = v === "not_in" ? states : null;
+          render();
+        })),
+      field("Active from (MM-DD)", el("input", {
+        value: rule.activeFrom ?? "", style: "width:92px", placeholder: "06-01",
+        oninput: (e) => { rule.activeFrom = e.target.value || null; },
+      })),
+      field("to", el("input", {
+        value: rule.activeTo ?? "", style: "width:92px", placeholder: "10-31",
+        oninput: (e) => { rule.activeTo = e.target.value || null; },
+      })),
+      field("Subtotal min (\u00a2)", el("input", {
+        type: "number", value: rule.subtotalMinCents ?? "",
+        oninput: (e) => { rule.subtotalMinCents = e.target.value === "" ? null : Number(e.target.value); },
+      })),
+      field("max (\u00a2)", el("input", {
+        type: "number", value: rule.subtotalMaxCents ?? "",
+        oninput: (e) => { rule.subtotalMaxCents = e.target.value === "" ? null : Number(e.target.value); },
+      })),
+    ));
+    cell.append(el("div", { className: "row", style: "margin-top:6px" },
+      field("Name shown at checkout (optional)", el("input", {
+        value: rule.displayNameOverride ?? "", style: "width:300px",
+        oninput: (e) => { rule.displayNameOverride = e.target.value || null; },
+      })),
+      field("Notes \u2014 also the reason a block gives", el("input", {
+        value: rule.notes ?? "", style: "width:420px",
+        oninput: (e) => { rule.notes = e.target.value || null; },
+      })),
+    ));
+    detail.append(cell);
+    body.append(detail);
+  });
+  table.append(body);
+  section.append(el("div", { className: "scroll" }, table));
+
+  const msg = el("span", { id: "ruleMsg" });
+  section.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act", onclick: () => {
+        const maxPriority = rules.reduce((n, r) => Math.max(n, r.priority), 0);
+        rules.push({
+          id: 0, name: "New rule", enabled: false, priority: maxPriority + 10, notes: null,
+          scope: "order", scopeValue: null, statesIn: null, statesNotIn: null, tiersIn: null,
+          activeFrom: null, activeTo: null, subtotalMinCents: null, subtotalMaxCents: null,
+          action: "flat_per_order", actionValue: 0, displayNameOverride: null,
+        });
+        render();
+      },
+    }, "Add rule"),
+    el("button", {
+      className: "act primary", onclick: async () => {
+        try {
+          const saved = await api("/pricing-rules", { method: "PUT", body: JSON.stringify(rules) });
+          config.pricingRules = saved.pricingRules;
+          render();
+          status($("ruleMsg"), "Saved");
+        } catch (e) { status($("ruleMsg"), e.message, false); }
+      },
+    }, "Save rules"),
+    msg,
+  ));
+
+  section.append(rulePreviewCard());
+  return section;
+}
+
+/** Scope picker: the value field changes shape with the scope. */
+function ruleScopeEditor(rule) {
+  const wrap = el("div", { className: "row", style: "gap:4px" });
+  wrap.append(select(rule.scope, config.ruleScopes.map((s) => [s, s]), (v) => {
+    rule.scope = v;
+    rule.scopeValue = v === "order" ? null : v === "box" ? "*" : "";
+    render();
+  }));
+
+  if (rule.scope === "box") {
+    const options = [["*", "* (every UPS-priced box)"]].concat(
+      (config.boxes ?? []).map((b) => [b.name, b.name]));
+    wrap.append(select(rule.scopeValue ?? "*", options, (v) => { rule.scopeValue = v; }));
+  } else if (rule.scope === "tag") {
+    const input = el("input", {
+      className: "tag", value: rule.scopeValue ?? "",
+      oninput: (e) => { rule.scopeValue = e.target.value; },
+    });
+    input.setAttribute("list", "known-tags");
+    wrap.append(input);
+  }
+  return wrap;
+}
+
+/**
+ * Preview: price a cart here and see which rules fired, rather than discovering
+ * it from a real checkout.
+ */
+function rulePreviewCard() {
+  const card = el("div", { className: "card" });
+  card.append(el("label", {}, "Preview"));
+  card.append(el("p", { className: "hint" },
+    "Prices a cart through the live pipeline \u2014 real UPS call included \u2014 and lists " +
+    "what each rule did. Uses SAVED rules, so save before previewing an edit."));
+
+  rulePreviewForm.items.forEach((item, index) => {
+    const tagInput = el("input", {
+      className: "tag", value: item.tag,
+      oninput: (e) => { item.tag = e.target.value; },
+    });
+    tagInput.setAttribute("list", "known-tags");
+    card.append(el("div", { className: "row", style: "margin-bottom:6px" },
+      el("div", {}, el("label", {}, "Qty"), el("input", {
+        className: "qty", type: "number", min: "1", value: item.quantity,
+        oninput: (e) => { item.quantity = Number(e.target.value) || 1; },
+      })),
+      el("div", {}, el("label", {}, "Tag"), tagInput),
+      el("div", {}, el("label", {}, "Unit price (\u00a2)"), el("input", {
+        type: "number", value: item.priceCents,
+        oninput: (e) => { item.priceCents = Number(e.target.value) || 0; },
+      })),
+      el("div", {}, el("label", {}, "\u00a0"), el("button", {
+        className: "act tiny danger",
+        onclick: () => { rulePreviewForm.items.splice(index, 1); render(); },
+      }, "\u00d7")),
+    ));
+  });
+
+  const dest = rulePreviewForm.destination;
+  card.append(el("div", { className: "row" },
+    el("div", {}, el("label", {}, "City"), el("input", {
+      value: dest.city, oninput: (e) => { dest.city = e.target.value; },
+    })),
+    el("div", {}, el("label", {}, "State"), el("input", {
+      value: dest.province, className: "tag",
+      oninput: (e) => { dest.province = e.target.value; },
+    })),
+    el("div", {}, el("label", {}, "ZIP"), el("input", {
+      value: dest.postal_code, oninput: (e) => { dest.postal_code = e.target.value; },
+    })),
+  ));
+
+  const out = el("div", { id: "previewOut" });
+  card.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act", onclick: () => {
+        rulePreviewForm.items.push({ tag: "", quantity: 1, priceCents: 0 });
+        render();
+      },
+    }, "Add line"),
+    el("button", {
+      className: "act primary", onclick: async () => {
+        status($("previewOut"), "Pricing\u2026");
+        try {
+          rulePreview = await api("/test-rate", {
+            method: "POST",
+            body: JSON.stringify({
+              items: rulePreviewForm.items.map((i) => ({
+                tag: i.tag, quantity: i.quantity, weightLb: 1, priceCents: i.priceCents,
+              })),
+              destination: rulePreviewForm.destination,
+            }),
+          });
+          render();
+        } catch (e) { status($("previewOut"), e.message, false); }
+      },
+    }, "Preview"),
+  ));
+
+  if (rulePreview) card.append(rulePreviewOutput(rulePreview));
+  else card.append(out);
+  return card;
+}
+
+function rulePreviewOutput(result) {
+  const wrap = el("div");
+
+  if (result.rules?.blockedBy) {
+    wrap.append(el("div", { className: "err" },
+      `Blocked by "${result.rules.blockedBy.name}": ${result.rules.blockedBy.reason}`));
+    return wrap;
+  }
+
+  const boxes = result.packing?.boxes ?? [];
+  wrap.append(el("p", { className: "hint" },
+    `Packed into ${boxes.length} box(es): ${boxes.map((b) => b.name).join(", ") || "none"}. ` +
+    (result.upsRates?.length
+      ? `UPS published ${money(Math.round(result.upsRates[0].totalCharges * 100))}` +
+        (result.appliedTier ? `, ${result.appliedTier.name} tier` : ", no tier")
+      : "UPS not called.")));
+
+  const table = el("table");
+  table.append(el("thead", {}, el("tr", {},
+    el("th", {}, "Rule"), el("th", {}, "Scope"), el("th", {}, "Action"),
+    el("th", {}, "From"), el("th", {}, "Change"), el("th", {}, "To"))));
+  const body = el("tbody");
+  for (const rule of result.rules?.applied ?? []) {
+    body.append(el("tr", {},
+      el("td", {}, rule.name),
+      el("td", {}, el("code", {}, rule.scopeValue ? `${rule.scope}:${rule.scopeValue}` : rule.scope)),
+      el("td", {}, el("code", {}, rule.action)),
+      el("td", {}, money(rule.amountBeforeCents)),
+      el("td", { style: rule.deltaCents === 0 ? "" : "font-weight:600" },
+        `${rule.deltaCents > 0 ? "+" : ""}${money(rule.deltaCents)}`),
+      el("td", {}, money(rule.amountAfterCents)),
+    ));
+  }
+  if ((result.rules?.applied ?? []).length === 0) {
+    body.append(el("tr", {}, el("td", { colSpan: 6, className: "hint" }, "No rule matched this cart.")));
+  }
+  table.append(body);
+  wrap.append(el("div", { className: "scroll" }, table));
+
+  for (const rate of result.rates ?? []) {
+    wrap.append(el("p", {}, el("strong", {}, `${money(rate.total_price)} `),
+      el("span", { className: "status" }, rate.service_name)));
+  }
+  for (const warning of result.warnings ?? []) {
+    wrap.append(el("div", { className: "warn" }, warning));
+  }
+  if (result.error) wrap.append(el("div", { className: "warn" }, result.error));
+  return wrap;
+}
+
 // --- Settings ---------------------------------------------------------------
 
 function renderSettings() {
   const s = config.settings;
   const section = el("section");
-  const field = (label, node) => el("div", {}, el("label", {}, label), node);
 
   const originField = (key, label) => field(label, el("input", {
     value: s.origin[key] ?? "",
@@ -655,14 +994,6 @@ function renderSettings() {
     originField("country", "Country"),
   ));
   section.append(card);
-
-  const select = (value, options, onchange) => {
-    const node = el("select", { onchange: (e) => onchange(e.target.value) });
-    for (const [val, label] of options) {
-      node.append(el("option", { value: val, selected: val === value }, label));
-    }
-    return node;
-  };
 
   const card2 = el("div", { className: "card" });
   card2.append(el("div", { className: "row" },

@@ -131,7 +131,6 @@ describe("getSettings", () => {
       // Production, not CIE: CIE returns synthetic rates, so it must never be
       // what a store gets by accident.
       upsEnv: "production",
-      handlingFeeCents: 0,
       fallbackMode: "flat_per_box",
       fallbackCentsPerBox: 2500,
       unmatchedTagBehavior: "own_box",
@@ -144,7 +143,7 @@ describe("getSettings", () => {
     await env.DB.prepare(
       `UPDATE settings SET origin_json = ?, ups_env = 'production',
          residential_default = 0, fallback_mode = 'none',
-         unmatched_tag_behavior = 'error', handling_fee_cents = 350
+         unmatched_tag_behavior = 'error'
        WHERE shop_id = ?`,
     )
       .bind(JSON.stringify({ city: "Portland", postalCode: "97201" }), shopId)
@@ -156,7 +155,6 @@ describe("getSettings", () => {
     expect(settings.residentialDefault).toBe(false);
     expect(settings.fallbackMode).toBe("none");
     expect(settings.unmatchedTagBehavior).toBe("error");
-    expect(settings.handlingFeeCents).toBe(350);
   });
 
   it("falls back to safe defaults when origin_json is corrupt", async () => {

@@ -69,23 +69,19 @@ describe("applyPricing", () => {
     expect(rates[0]!.total_price).toBe("5250"); // 10000 * 0.5 + 250
   });
 
-  it("floors at the minimum price, then adds handling on top", () => {
-    const rates = applyPricing(
-      UPS_RATES,
-      [service({ percentAdjust: -0.99 })],
-      { ...SETTINGS, handlingFeeCents: 500 },
-      "USD",
-    );
-    // 10000 * 0.01 = 100, no floor configured, + 500 handling
-    expect(rates[0]!.total_price).toBe("600");
+  it("floors at the minimum price", () => {
+    // Handling used to be added here. It is a flat_per_order rule now, applied
+    // after this function, so applyPricing ends at the floor.
+    const rates = applyPricing(UPS_RATES, [service({ percentAdjust: -0.99 })], SETTINGS, "USD");
+    expect(rates[0]!.total_price).toBe("100");
 
     const floored = applyPricing(
       UPS_RATES,
       [service({ percentAdjust: -0.99, minPriceCents: 2000 })],
-      { ...SETTINGS, handlingFeeCents: 500 },
+      SETTINGS,
       "USD",
     );
-    expect(floored[0]!.total_price).toBe("2500"); // max(100, 2000) + 500
+    expect(floored[0]!.total_price).toBe("2000");
   });
 
   it("never emits a negative price", () => {
@@ -219,16 +215,15 @@ describe("applyPricing: destination tiers", () => {
     expect(rates[0]!.total_price).toBe("5000");
   });
 
-  it("still floors at the service minimum and still adds handling", () => {
+  it("still floors at the service minimum", () => {
     const rates = applyPricing(
       UPS_RATES,
       [service({ percentAdjust: -0.1, minPriceCents: 9000 })],
-      { ...SETTINGS, handlingFeeCents: 500 },
+      SETTINGS,
       "USD",
       tier({ percentAdjust: -0.52 }),
     );
-    // max(10000 * 0.48, 9000) + 500
-    expect(rates[0]!.total_price).toBe("9500");
+    expect(rates[0]!.total_price).toBe("9000"); // max(10000 * 0.48, 9000)
   });
 
   it("falls back to the service adjustment when no tier covers the state", () => {

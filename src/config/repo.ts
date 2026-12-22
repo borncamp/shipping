@@ -23,7 +23,6 @@ export interface Settings {
   residentialDefault: boolean;
   customerClassification: string;
   upsEnv: UpsEnv;
-  handlingFeeCents: number;
   fallbackMode: "flat_per_box" | "none";
   fallbackCentsPerBox: number;
   unmatchedTagBehavior: "own_box" | "ignore" | "error";
@@ -45,54 +44,17 @@ export interface Settings {
    */
   rateDescription: string;
 
-  /**
-   * Plugs are priced by a flat, price-based rule instead of box packing.
-   *
-   * They are light seedlings in trays, so a UPS published rate for a box they
-   * do not really travel in was always a poor proxy. Items carrying `plugTag`
-   * are removed from the packing input and never reach UPS; the charge is
-   * `plugFlatRateCents` below `plugFreeThresholdCents` of plug merchandise and
-   * zero at or above it. Tiers, percentAdjust, flatAdjust, minPrice and the
-   * handling fee all leave it alone -- there is no published rate for them to
-   * adjust.
-   */
-  plugFlatRateCents: number;
-  plugFreeThresholdCents: number;
-  plugTag: string;
-  /** Rate name for a plug-only cart. */
+  /** Rate name for a cart priced entirely by rules, e.g. plugs alone. */
   plugDisplayName: string;
   /** Rate name when a cart holds both plugs and woody stock. */
   mixedDisplayName: string;
-  /**
-   * Seasonal shipping restriction, shop-wide.
-   *
-   * Past a point in the year the store stops shipping to Japanese beetle
-   * quarantine states. Category 1 states under the U.S. Domestic Japanese Beetle
-   * Harmonization Plan treat the beetle as a quarantine pest and Category 2
-   * states regulate it; both need a compliance agreement for host material from
-   * an infested origin, and Buffalo (New York, Category 3) is one.
-   *
-   * A quarantine boundary, not a transit-time one, so it gates EVERY cart
-   * regardless of contents -- a tree is as much host material as a tray of
-   * plugs. With it on, a destination outside `allowedShippingStates` gets no
-   * rates at all.
-   */
-  stateRestrictionEnabled: boolean;
-  allowedShippingStates: string[];
 }
 
 export const DEFAULT_RATE_DESCRIPTION = "Tracking number provided";
-export const DEFAULT_PLUG_TAG = "plug";
 export const DEFAULT_PLUG_DISPLAY_NAME = "First Week of May - UPS";
 export const DEFAULT_MIXED_DISPLAY_NAME =
   "Trees & shrubs: first full week of April / Plugs: first week of May - UPS";
 
-/** The in-season shipping footprint, used while the seasonal restriction is on. */
-export const DEFAULT_ALLOWED_SHIPPING_STATES = [
-  "CT", "DE", "DC", "FL", "GA", "IL", "IN", "IA", "KY", "LA", "ME", "MD", "MA",
-  "MI", "MN", "MO", "NH", "NJ", "NM", "NY", "NC", "OH", "PA", "RI", "SC", "SD",
-  "TN", "VT", "VA", "WV", "WI",
-];
 
 export type RateMode = "disabled" | "test" | "live";
 
@@ -127,6 +89,64 @@ export interface PricingTier {
   /** Two-letter destination state codes, uppercase. */
   states: string[];
 }
+
+/**
+ * One row of the pricing rules table.
+ *
+ * Rules run after packing, UPS and the destination tier, adjusting the amounts
+ * that pipeline produced. Every match condition is optional and all present
+ * ones must hold.
+ */
+export interface PricingRule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  /** Lower runs first; ties break on id so evaluation order is total. */
+  priority: number;
+  notes: string | null;
+  scope: RuleScope;
+  /** A tag for scope `tag`, a box name or "*" for scope `box`, else null. */
+  scopeValue: string | null;
+  statesIn: string[] | null;
+  statesNotIn: string[] | null;
+  tiersIn: string[] | null;
+  /** Recurring "MM-DD" window in America/New_York; from > to wraps the year. */
+  activeFrom: string | null;
+  activeTo: string | null;
+  subtotalMinCents: number | null;
+  subtotalMaxCents: number | null;
+  action: RuleAction;
+  /** Cents, or a fraction for `percent`. */
+  actionValue: number;
+  displayNameOverride: string | null;
+}
+
+export type RuleScope = "tag" | "box" | "order";
+
+export const RULE_SCOPES: RuleScope[] = ["tag", "box", "order"];
+
+export type RuleAction =
+  | "flat_per_box"
+  | "flat_per_item"
+  | "flat_per_order"
+  | "percent"
+  | "set_price"
+  | "free"
+  | "min_price"
+  | "max_price"
+  | "block";
+
+export const RULE_ACTIONS: RuleAction[] = [
+  "flat_per_box",
+  "flat_per_item",
+  "flat_per_order",
+  "percent",
+  "set_price",
+  "free",
+  "min_price",
+  "max_price",
+  "block",
+];
 
 export async function getShopByToken(db: D1Database, token: string): Promise<Shop | null> {
   const row = await db
@@ -189,7 +209,6 @@ export async function getSettings(db: D1Database, shopId: number): Promise<Setti
     residentialDefault: (row?.residential_default ?? 1) === 1,
     customerClassification: row?.customer_classification ?? "01",
     upsEnv: parseUpsEnv(row?.ups_env),
-    handlingFeeCents: row?.handling_fee_cents ?? 0,
     fallbackMode: row?.fallback_mode === "none" ? "none" : "flat_per_box",
     fallbackCentsPerBox: row?.fallback_cents_per_box ?? 2500,
     unmatchedTagBehavior:
@@ -201,14 +220,8 @@ export async function getSettings(db: D1Database, shopId: number): Promise<Setti
     rateMode: parseRateMode(row?.rate_mode),
     testModeKeyword: row?.test_mode_keyword ?? "Biggles McGoo",
     rateDescription: row?.rate_description ?? DEFAULT_RATE_DESCRIPTION,
-    plugFlatRateCents: row?.plug_flat_rate_cents ?? 1400,
-    plugFreeThresholdCents: row?.plug_free_threshold_cents ?? 4900,
-    plugTag: row?.plug_tag ?? DEFAULT_PLUG_TAG,
     plugDisplayName: row?.plug_display_name ?? DEFAULT_PLUG_DISPLAY_NAME,
     mixedDisplayName: row?.mixed_display_name ?? DEFAULT_MIXED_DISPLAY_NAME,
-    stateRestrictionEnabled: (row?.state_restriction_enabled ?? 0) === 1,
-    allowedShippingStates:
-      safeJson(row?.allowed_shipping_states_json) ?? DEFAULT_ALLOWED_SHIPPING_STATES,
   };
 }
 
@@ -222,7 +235,7 @@ export async function getBoxes(db: D1Database, shopId: number): Promise<BoxSpec[
     db
       .prepare(
         `SELECT id, name, length_in, width_in, height_in, tare_weight_lb,
-                max_weight_lb, cost_hint_cents
+                max_weight_lb, cost_hint_cents, ups_priced
          FROM boxes WHERE shop_id = ? AND enabled = 1 ORDER BY sort_order, id`,
       )
       .bind(shopId),
@@ -283,6 +296,7 @@ export async function getBoxes(db: D1Database, shopId: number): Promise<BoxSpec[
     tareWeightLb: row.tare_weight_lb ?? 0,
     maxWeightLb: row.max_weight_lb ?? null,
     costHintCents: row.cost_hint_cents ?? null,
+    upsPriced: (row.ups_priced ?? 1) === 1,
     loadouts: loadoutsByBox.get(row.id) ?? [],
   }));
 }
@@ -418,6 +432,94 @@ export async function setPricingTiers(
  * Tag precedence for products carrying more than one configured tag: the order
  * tags first appear across boxes and loadouts, both by sort_order.
  */
+export async function getPricingRules(
+  db: D1Database,
+  shopId: number,
+): Promise<PricingRule[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, name, enabled, priority, notes, scope, scope_value,
+              states_in_json, states_not_in_json, tiers_in_json,
+              active_from, active_to, subtotal_min_cents, subtotal_max_cents,
+              action, action_value, display_name_override
+       FROM pricing_rules WHERE shop_id = ? ORDER BY priority, id`,
+    )
+    .bind(shopId)
+    .all<Record<string, any>>();
+
+  return results.map((row) => ({
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled === 1,
+    priority: row.priority,
+    notes: row.notes ?? null,
+    scope: row.scope,
+    scopeValue: row.scope_value ?? null,
+    statesIn: safeJson(row.states_in_json),
+    statesNotIn: safeJson(row.states_not_in_json),
+    tiersIn: safeJson(row.tiers_in_json),
+    activeFrom: row.active_from ?? null,
+    activeTo: row.active_to ?? null,
+    subtotalMinCents: row.subtotal_min_cents ?? null,
+    subtotalMaxCents: row.subtotal_max_cents ?? null,
+    action: row.action,
+    actionValue: row.action_value,
+    displayNameOverride: row.display_name_override ?? null,
+  }));
+}
+
+export type PricingRuleInput = Omit<PricingRule, "id"> & { id?: number };
+
+/**
+ * Replace the whole rules table, as boxes, services and tiers are saved.
+ * The editor sends the full table, so a replace cannot leave a stale row behind.
+ */
+export async function setPricingRules(
+  db: D1Database,
+  shopId: number,
+  rules: PricingRuleInput[],
+): Promise<void> {
+  await db.prepare(`DELETE FROM pricing_rules WHERE shop_id = ?`).bind(shopId).run();
+  if (rules.length === 0) return;
+
+  await db.batch(
+    rules.map((rule, index) =>
+      db
+        .prepare(
+          `INSERT INTO pricing_rules
+             (shop_id, name, enabled, priority, notes, scope, scope_value,
+              states_in_json, states_not_in_json, tiers_in_json,
+              active_from, active_to, subtotal_min_cents, subtotal_max_cents,
+              action, action_value, display_name_override)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          shopId,
+          rule.name.trim(),
+          rule.enabled ? 1 : 0,
+          Number.isFinite(rule.priority) ? Math.round(rule.priority) : index * 10,
+          rule.notes?.trim() || null,
+          rule.scope,
+          rule.scopeValue?.trim() || null,
+          jsonOrNull(rule.statesIn),
+          jsonOrNull(rule.statesNotIn),
+          jsonOrNull(rule.tiersIn),
+          rule.activeFrom?.trim() || null,
+          rule.activeTo?.trim() || null,
+          rule.subtotalMinCents ?? null,
+          rule.subtotalMaxCents ?? null,
+          rule.action,
+          Number(rule.actionValue) || 0,
+          rule.displayNameOverride?.trim() || null,
+        ),
+    ),
+  );
+}
+
+function jsonOrNull(value: string[] | null | undefined): string | null {
+  return value && value.length > 0 ? JSON.stringify(value) : null;
+}
+
 export interface CachedProduct {
   productId: string;
   tags: string[];

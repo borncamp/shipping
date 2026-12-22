@@ -13,7 +13,7 @@ import {
   type SyntheticAddress,
   type SyntheticItem,
 } from "../carrier/synthetic.js";
-import { getShippingTags } from "../config/repo.js";
+import { getShippingTags, type PricingRule } from "../config/repo.js";
 import type { Env } from "../env.js";
 import { normalizeStateCode } from "../carrier/tiers.js";
 import { UPS_SERVICE_NAMES } from "../ups/services.js";
@@ -69,10 +69,9 @@ export function buildTools(env: Env, resolveShop: ResolveShop): ToolDefinition[]
         "Note product tags live in SHOPIFY, not in this app: to change which box a " +
         "product ships in, retag it with the Shopify connector. " +
         "Plug-tagged items are priced by a flat rule instead: they skip packing and UPS, " +
-        "and the result reports their subtotal, threshold and charge under `plugs`, " +
-        "separately from the box and UPS figures. Separately again, a SHOP-WIDE seasonal " +
-        "state restriction can withhold rates for any cart whatever it contains; when it " +
-        "fires, no rates come back and the reason is in `stateBlocked`. " +
+        "After that pipeline, the pricing rules run: the result lists every rule that " +
+        "fired under `rulesApplied`, in order, with the amount each one moved. A " +
+        "matching block rule returns no rates at all and names itself in `blockedBy`. " +
         `At most ${MAX_DESTINATIONS} destinations per call, since each is a real ` +
         "UPS API request. Changes nothing. " +
         MONEY_NOTE,
@@ -191,34 +190,23 @@ async function getConfig(env: Env, shop: QuoteShop) {
     })),
     pricingTiers: config.tiers,
     statesWithNoTier: statesWithNoTier(config.tiers),
-    // Restated rather than left as seven loose settings keys: the plug rule is a
-    // separate pricing path, not a tweak to the UPS one.
-    plugPricing: {
-      tag: config.settings.plugTag,
-      flatRateCents: config.settings.plugFlatRateCents,
-      freeThresholdCents: config.settings.plugFreeThresholdCents,
-      displayName: config.settings.plugDisplayName,
-      mixedDisplayName: config.settings.mixedDisplayName,
-
-      howItWorks:
-        `Plug-tagged items skip box packing and UPS entirely. Plug merchandise under ` +
-        `${config.settings.plugFreeThresholdCents} cents is charged a flat ` +
-        `${config.settings.plugFlatRateCents} cents; at or above it, nothing. Only plug ` +
-        `lines count toward the threshold. No tier, minimum price or handling fee applies.`,
-    },
-    // Shop-wide and seasonal: nothing to do with what is in the cart.
-    shippingRestriction: {
-      enabled: config.settings.stateRestrictionEnabled,
-      allowedStates: config.settings.allowedShippingStates,
-      howItWorks: config.settings.stateRestrictionEnabled
-        ? "ON: any cart to a state outside allowedStates gets NO rates at all, whatever " +
-          "it contains — trees and shrubs included. This is a Japanese beetle quarantine " +
-          "boundary, not a transit-time one: everything shipped from Buffalo is host " +
-          "material from an infested (Category 3) origin, so a tree is as regulated as a " +
-          "tray of plugs."
-        : "OFF: the store ships anywhere a pricing tier covers. Turned on later in the " +
-          "season, it withholds rates entirely for states outside allowedStates.",
-    },
+    // Everything that adjusts a price after packing, UPS and the tier.
+    pricingRules: config.rules.map((rule) => ({
+      ...rule,
+      summary: describeRule(rule),
+    })),
+    rulesHowItWorks: [
+      "Rules run after packing, UPS and the destination tier, in priority order " +
+        "(lower first). They never change packing, the UPS call or the tier.",
+      "scope decides what a rule acts on: `tag` a shipping tag, `box` a box name " +
+        "or * for every UPS-priced box, `order` the whole cart.",
+      "A box with upsPriced false is kept out of the UPS request and priced only " +
+        "by rules -- that is how the plug box works.",
+      "Every match condition is optional; all the present ones must hold. Date " +
+        "windows are MM-DD, recurring yearly, read in America/New_York, and a " +
+        "window whose start is after its end wraps the new year.",
+      "A matching `block` rule returns no rates at all for the whole cart.",
+    ],
     boxes: config.boxes.map((box) => ({
       name: box.name,
       lengthIn: box.lengthIn,
@@ -226,6 +214,8 @@ async function getConfig(env: Env, shop: QuoteShop) {
       heightIn: box.heightIn,
       tareWeightLb: box.tareWeightLb,
       maxWeightLb: box.maxWeightLb,
+      // False means a rule prices this box and UPS never sees it.
+      upsPriced: box.upsPriced !== false,
       loadouts: box.loadouts.map((loadout) => loadout.items),
     })),
     shippingTags,
@@ -235,8 +225,8 @@ async function getConfig(env: Env, shop: QuoteShop) {
         "minPriceCents and the handling fee always come from the service and settings.",
       "A state in no tier falls back to the service's own percentAdjust.",
       "Product tags live in Shopify; this app caches them via webhook.",
-      "Plugs are priced by a flat rule, not by UPS. See plugPricing.",
-      "The seasonal shipping restriction applies to EVERY cart, not just plugs. See shippingRestriction.",
+      "Pricing rules, not settings, carry the plug rate, the seasonal block and " +
+        "any per-box fee. See pricingRules.",
       "This connector is read-only. Change prices in the admin UI at /admin/.",
     ],
   };
@@ -252,6 +242,28 @@ const US_STATES = [
 function statesWithNoTier(tiers: Array<{ states: string[] }>): string[] {
   const covered = new Set(tiers.flatMap((tier) => tier.states.map(normalizeStateCode)));
   return US_STATES.filter((state) => !covered.has(state));
+}
+
+/** A rule in one readable line, so the model needn't decode the columns. */
+function describeRule(rule: PricingRule): string {
+  const scope =
+    rule.scope === "order" ? "whole order" : `${rule.scope} ${rule.scopeValue ?? ""}`.trim();
+  const when: string[] = [];
+  if (rule.statesIn) when.push(`states in ${rule.statesIn.join("/")}`);
+  if (rule.statesNotIn) when.push(`states NOT in ${rule.statesNotIn.length} listed`);
+  if (rule.tiersIn) when.push(`tier in ${rule.tiersIn.join("/")}`);
+  if (rule.activeFrom && rule.activeTo) when.push(`${rule.activeFrom} to ${rule.activeTo}`);
+  if (rule.subtotalMinCents !== null) when.push(`subtotal >= ${rule.subtotalMinCents}c`);
+  if (rule.subtotalMaxCents !== null) when.push(`subtotal <= ${rule.subtotalMaxCents}c`);
+
+  const value =
+    rule.action === "percent"
+      ? `${(rule.actionValue * 100).toFixed(0)}%`
+      : `${Math.round(rule.actionValue)}c`;
+  const action = ["free", "block"].includes(rule.action) ? rule.action : `${rule.action} ${value}`;
+
+  return `[p${rule.priority}]${rule.enabled ? "" : " (disabled)"} ${scope}: ${action}` +
+    (when.length > 0 ? ` when ${when.join(", ")}` : "");
 }
 
 // --- quote --------------------------------------------------------------------
@@ -290,19 +302,19 @@ async function quoteTool(env: Env, shop: QuoteShop, args: Record<string, unknown
       tierApplied: result.appliedTier?.name ?? null,
       tierPercentAdjust: result.appliedTier?.percentAdjust ?? null,
       upsPublishedRate: upsGround ? upsGround.totalCharges : null,
-      // Kept apart from the UPS figures above on purpose: none of the packing,
-      // tier or UPS numbers feed into this, and conflating them would suggest
-      // the plug charge is derived from a published rate.
-      plugs: result.plug.hasPlugs
-        ? {
-            subtotalCents: result.plug.subtotalCents,
-            freeThresholdCents: result.plug.thresholdCents,
-            freeThresholdMet: result.plug.freeThresholdMet,
-            chargeCents: result.plug.chargeCents,
-            mixedWithWoody: result.plug.hasWoody,
-          }
-        : null,
-      stateBlocked: result.stateBlocked,
+      // The rules that fired, in the order they ran, each with what it moved.
+      // Kept apart from the UPS figures above because rules run after that
+      // pipeline and never feed back into it.
+      rulesApplied: result.rules.applied.map((rule) => ({
+        name: rule.name,
+        scope: rule.scopeValue ? `${rule.scope}:${rule.scopeValue}` : rule.scope,
+        action: rule.action,
+        changedBy: rule.deltaCents,
+        from: rule.amountBeforeCents,
+        to: rule.amountAfterCents,
+      })),
+      blockedBy: result.rules.blockedBy?.name ?? null,
+      blockReason: result.rules.blockedBy?.reason ?? null,
       rates: result.rates.map((rate) => ({
         serviceName: rate.service_name,
         serviceCode: rate.service_code,
@@ -314,6 +326,8 @@ async function quoteTool(env: Env, shop: QuoteShop, args: Record<string, unknown
         contents: box.contents.map((unit) => unit.tag),
         weightLb: round2(box.weightLb),
         billableWeightLb: round2(box.billableWeightLb),
+        // False means a rule priced this box and UPS never saw it.
+        upsPriced: box.box.upsPriced !== false,
       })),
       unmatched: result.packing.unmatched.map((unit) => unit.tag),
       fallbackUsed: result.fallbackUsed,

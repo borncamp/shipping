@@ -1,4 +1,9 @@
-import type { PricingTier, Settings, ServiceConfig } from "../config/repo.js";
+import type {
+  PricingRule,
+  PricingTier,
+  Settings,
+  ServiceConfig,
+} from "../config/repo.js";
 import { tagPrecedence } from "../config/repo.js";
 import { pack } from "../packing/pack.js";
 import type { BoxSpec, CartUnit, PackResult } from "../packing/types.js";
@@ -18,14 +23,18 @@ import {
   type UpsRate,
 } from "../ups/rating.js";
 import {
-  isPlugTag,
-  plugCharge as computePlugCharge,
-  precedenceWithPlugTag,
-  splitCartByPlug,
-  type PlugCharge,
-} from "./plugs.js";
-import { stateRestrictionBlock } from "./restrictions.js";
-import { type AppliedTier, findTierForState, toAppliedTier } from "./tiers.js";
+  applyRules,
+  firstBlockingRule,
+  type Bucket,
+  type RuleContext,
+  type RuleOutcome,
+} from "./rules.js";
+import {
+  type AppliedTier,
+  findTierForState,
+  normalizeStateCode,
+  toAppliedTier,
+} from "./tiers.js";
 
 const GRAMS_PER_LB = 453.59237;
 
@@ -50,6 +59,10 @@ export interface QuoteDeps {
    * prices every destination off the service's own adjustment.
    */
   tiers?: PricingTier[];
+  /** Pricing rules, applied after packing, UPS and the tier. */
+  rules?: PricingRule[];
+  /** Overridable so season-window tests need no fake timers. */
+  now?: Date;
   adminClient: AdminClient | null;
   upsClientId: string;
   upsClientSecret: string;
@@ -71,15 +84,10 @@ export interface QuoteResult {
   /** The tier that priced this quote, or null when none covered the state. */
   appliedTier: AppliedTier | null;
   /**
-   * The flat plug rule's working, reported separately from the UPS/box
-   * breakdown because it is computed separately -- no packing, no UPS, no tier.
+   * What the pricing rules did: the bucket amounts they left behind, every
+   * rule that fired with the amount it moved, and any block.
    */
-  plug: PlugCharge & { hasPlugs: boolean; hasWoody: boolean };
-  /**
-   * Why the whole destination was refused, or null. Shop-wide and seasonal:
-   * not about what is in the cart.
-   */
-  stateBlocked: string | null;
+  rules: RuleOutcome;
   warnings: string[];
   error?: string;
   durationMs: number;
@@ -93,28 +101,8 @@ export async function quoteShipment(
   const warnings: string[] = [];
   const { settings, boxes, services } = deps;
 
-  // Before anything else, including the tag lookup: past a point in the season
-  // the store ships nowhere outside its allowed states, whatever the cart holds.
-  // A closed destination therefore costs neither a Shopify nor a UPS round trip.
-  const stateBlocked = stateRestrictionBlock(payload.rate.destination.province, settings);
-  if (stateBlocked) {
-    return {
-      rates: [],
-      packing: emptyPacking([]),
-      packages: [],
-      upsRates: [],
-      fallbackUsed: false,
-      appliedTier: null,
-      plug: { ...computePlugCharge([], settings), hasPlugs: false, hasWoody: false },
-      stateBlocked,
-      warnings,
-      error: stateBlocked,
-      durationMs: Date.now() - startedAt,
-    };
-  }
-
   const shippableItems = payload.rate.items.filter((item) => item.requires_shipping);
-  const precedence = precedenceWithPlugTag(tagPrecedence(boxes), settings.plugTag);
+  const precedence = tagPrecedence(boxes);
 
   // --- resolve tags ---------------------------------------------------------
   const productIds = shippableItems
@@ -137,54 +125,28 @@ export async function quoteShipment(
     warnings.push(`Tag lookup failed: ${(error as Error).message}`);
   }
 
-  // --- split plugs out of the cart ------------------------------------------
-  // Plugs are priced by the flat rule, so they leave the packing input here and
-  // never reach UPS. Everything below this point sees woody stock only.
+  // --- expand to units ------------------------------------------------------
+  // Everything packs, plugs included. A box whose price comes from a rule is
+  // held out of the UPS REQUEST later, not out of the packer -- the packer is
+  // what tells us how many of those boxes there are.
   const tagged = shippableItems.map((item) => ({
     item,
-    tag: matchTag(tagsByProduct.get(item.product_id === null ? "" : String(item.product_id)) ?? [], precedence),
+    tag: matchTag(
+      tagsByProduct.get(item.product_id === null ? "" : String(item.product_id)) ?? [],
+      precedence,
+    ),
   }));
-  const { plugItems, woodyItems } = splitCartByPlug(tagged, settings.plugTag);
 
-  const plug = {
-    ...computePlugCharge(plugItems, settings),
-    hasPlugs: plugItems.length > 0,
-    hasWoody: woodyItems.length > 0,
-  };
-
-  // A plug-only cart short-circuits: no packing, no UPS call, no fallback. The
-  // charge is already known and nothing UPS could say would change it.
-  if (plug.hasPlugs && !plug.hasWoody) {
-    return {
-      rates: [
-        {
-          service_name: settings.plugDisplayName,
-          service_code: "PLUGS",
-          total_price: String(plug.chargeCents),
-          currency: payload.rate.currency,
-          description: settings.rateDescription || undefined,
-        },
-      ],
-      packing: emptyPacking([]),
-      packages: [],
-      upsRates: [],
-      fallbackUsed: false,
-      appliedTier: null,
-      plug,
-      stateBlocked: null,
-      warnings,
-      durationMs: Date.now() - startedAt,
-    };
-  }
-
-  // --- expand to units ------------------------------------------------------
   const units: CartUnit[] = [];
   const untagged: CartUnit[] = [];
+  // Merchandise value per unit ref, so a bucket's subtotal can be totted up
+  // from whatever ended up inside its boxes.
+  const valueByRef = new Map<string, number>();
 
   for (const [index, entry] of tagged.entries()) {
     const { item, tag } = entry;
-    if (isPlugTag(tag, settings.plugTag)) continue;
     const weightLb = Math.max(0, item.grams) / GRAMS_PER_LB;
+    const unitValue = Math.max(0, Math.round(Number(item.price) || 0));
 
     for (let n = 0; n < Math.max(0, item.quantity); n++) {
       const unit: CartUnit = {
@@ -192,6 +154,7 @@ export async function quoteShipment(
         tag: tag ?? `__untagged:${item.name}`,
         weightLb,
       };
+      valueByRef.set(unit.ref, unitValue);
       if (tag) units.push(unit);
       else untagged.push(unit);
     }
@@ -209,8 +172,7 @@ export async function quoteShipment(
         upsRates: [],
         fallbackUsed: false,
         appliedTier: null,
-        plug,
-        stateBlocked: null,
+        rules: noRules(),
         warnings,
         error: "Cart contains items with no configured packing tag",
         durationMs: Date.now() - startedAt,
@@ -224,7 +186,13 @@ export async function quoteShipment(
     warnings.push("Packing search hit its node budget; used the greedy fallback.");
   }
 
-  const packages: UpsPackage[] = packing.boxes.map((packed) => ({
+  // Boxes a rule prices are held out of the UPS request. UPS answers with one
+  // total for the whole shipment, so a fixed-price box left in it would have
+  // its cost folded into that total and then charged again by its rule.
+  const upsBoxes = packing.boxes.filter((packed) => packed.box.upsPriced !== false);
+  const ruleBoxes = packing.boxes.filter((packed) => packed.box.upsPriced === false);
+
+  const packages: UpsPackage[] = upsBoxes.map((packed) => ({
     lengthIn: packed.box.lengthIn,
     widthIn: packed.box.widthIn,
     heightIn: packed.box.heightIn,
@@ -234,7 +202,10 @@ export async function quoteShipment(
   // Items the loadout table can't place, plus items with no configured tag.
   const strays = [...packing.unmatched, ...untagged];
   if (strays.length > 0 && settings.unmatchedTagBehavior === "own_box") {
-    const fallbackBox = smallestBox(boxes);
+    // Only a UPS-priced box will do. The plug box is the smallest in the table
+    // and is priced by rule, so without this filter a stray would land in one
+    // and ship for nothing.
+    const fallbackBox = smallestBox(boxes.filter((box) => box.upsPriced !== false));
     if (fallbackBox) {
       for (const stray of strays) {
         packages.push({
@@ -252,7 +223,11 @@ export async function quoteShipment(
     }
   }
 
-  if (packages.length === 0) {
+  // Nothing to ship at all is a real failure. Nothing in a UPS BOX is not: a
+  // cart of plugs alone is fully priced by rules and must skip UPS rather than
+  // report an error. Strays count too -- they never enter packing.boxes but do
+  // produce packages of their own.
+  if (packing.boxes.length === 0 && packages.length === 0) {
     return {
       rates: [],
       packing,
@@ -260,10 +235,40 @@ export async function quoteShipment(
       upsRates: [],
       fallbackUsed: false,
       appliedTier: null,
-      plug,
-      stateBlocked: null,
+      rules: noRules(),
       warnings,
       error: "Nothing to ship after packing",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  // --- refusals, before spending a UPS call ---------------------------------
+  // A block depends on the destination, tier, season and subtotals, never on an
+  // amount, so it is decidable from packing alone. Checking here keeps a
+  // quarantined destination from costing a UPS round trip on every attempt.
+  const ruleRows = deps.rules ?? [];
+  const now = deps.now ?? new Date();
+  const context: RuleContext = {
+    state: normalizeStateCode(payload.rate.destination.province),
+    tierName: findTierForState(deps.tiers ?? [], payload.rate.destination.province)?.name ?? null,
+    orderSubtotalCents: cartSubtotalCents(shippableItems),
+    orderItemCount: shippableItems.reduce((n, item) => n + Math.max(0, item.quantity), 0),
+    totalBoxCount: packing.boxes.length,
+    now,
+  };
+
+  const preBlock = firstBlockingRule(ruleRows, bucketsFrom(packing, valueByRef), context);
+  if (preBlock) {
+    return {
+      rates: [],
+      packing,
+      packages,
+      upsRates: [],
+      fallbackUsed: false,
+      appliedTier: null,
+      rules: { ...noRules(), blockedBy: preBlock },
+      warnings,
+      error: preBlock.reason,
       durationMs: Date.now() - startedAt,
     };
   }
@@ -272,103 +277,204 @@ export async function quoteShipment(
   const origin = mergeOrigin(payload.rate.origin, settings);
   const destination = toUpsAddress(payload.rate.destination, settings.residentialDefault);
 
-  let upsRates: UpsRate[] = [];
-  // Catch a blank address before spending a UPS round trip on it. UPS answers
-  // with "111535: Invalid Origin Postal Code and City", which does not say where
-  // the address was supposed to come from.
-  let error: string | undefined =
-    addressProblem(origin, "Origin") ?? addressProblem(destination, "Destination");
-
-  if (!error) try {
-    const token = await getUpsToken(
-      deps.db,
-      settings.upsEnv,
-      deps.upsClientId,
-      deps.upsClientSecret,
-    );
-    const request = buildRateRequest({
-      shipper: origin,
-      shipFrom: origin,
-      shipTo: destination,
-      packages,
-      customerClassification: settings.customerClassification,
-    });
-    upsRates = await fetchUpsRates(
-      settings.upsEnv,
-      token,
-      request,
-      deps.upsTimeoutMs ?? 6000,
-    );
-  } catch (upsError) {
-    error = (upsError as Error).message;
-  }
-
-  if (error || upsRates.length === 0) {
-    const fallback = buildFallbackRates(packages.length, settings, payload.rate.currency);
-    return {
-      // The woody items fell back, but the plug charge is known regardless --
-      // it never depended on UPS, so a UPS outage must not drop it.
-      rates: withPlugCharge(fallback, plug, settings),
-      packing,
-      packages,
-      upsRates: [],
-      fallbackUsed: fallback.length > 0,
-      // The flat per-box fallback is not a UPS rate, so no tier priced it.
-      appliedTier: null,
-      plug,
-      stateBlocked: null,
-      warnings,
-      error: error ?? "UPS returned no rates",
-      durationMs: Date.now() - startedAt,
-    };
-  }
-
-  // Which pricing band this destination falls in. Resolved from the same
-  // province Shopify sent, so the tier a quote was priced with is the tier the
-  // rate log names.
+  // Resolved before rating because rules can match on the tier name, and the
+  // tier prices the woody half.
   const tier = findTierForState(deps.tiers ?? [], payload.rate.destination.province);
 
+  let upsRates: UpsRate[] = [];
+  let error: string | undefined;
+  let fallbackUsed = false;
+  let baseRates: CarrierRate[];
+
+  if (packages.length === 0) {
+    // Every box in this shipment is priced by a rule, so there is nothing to
+    // ask UPS. One zero-amount base rate carries the rule-priced boxes.
+    baseRates = [
+      {
+        service_name: settings.plugDisplayName,
+        service_code: "RULES",
+        total_price: "0",
+        currency: payload.rate.currency,
+        description: settings.rateDescription || undefined,
+      },
+    ];
+  } else {
+    // Catch a blank address before spending a UPS round trip on it. UPS answers
+    // with "111535: Invalid Origin Postal Code and City", which does not say
+    // where the address was supposed to come from.
+    error = addressProblem(origin, "Origin") ?? addressProblem(destination, "Destination");
+
+    if (!error) try {
+      const token = await getUpsToken(
+        deps.db,
+        settings.upsEnv,
+        deps.upsClientId,
+        deps.upsClientSecret,
+      );
+      upsRates = await fetchUpsRates(
+        settings.upsEnv,
+        token,
+        buildRateRequest({
+          shipper: origin,
+          shipFrom: origin,
+          shipTo: destination,
+          packages,
+          customerClassification: settings.customerClassification,
+        }),
+        deps.upsTimeoutMs ?? 6000,
+      );
+    } catch (upsError) {
+      error = (upsError as Error).message;
+    }
+
+    if (error || upsRates.length === 0) {
+      baseRates = buildFallbackRates(packages.length, settings, payload.rate.currency);
+      fallbackUsed = baseRates.length > 0;
+      error = error ?? "UPS returned no rates";
+    } else {
+      baseRates = applyPricing(upsRates, services, settings, payload.rate.currency, tier);
+    }
+  }
+
+  // --- apply the pricing rules ----------------------------------------------
+  const rated: CarrierRate[] = [];
+  let outcome: RuleOutcome | null = null;
+
+  for (const rate of baseRates) {
+    // Rebuilt per service: applyRules must not see another service's
+    // already-adjusted figures.
+    const result = applyRules(
+      ruleRows,
+      bucketsFrom(packing, valueByRef, Number(rate.total_price)),
+      context,
+    );
+    outcome = result;
+
+    if (result.blockedBy) {
+      return {
+        rates: [],
+        packing,
+        packages,
+        upsRates,
+        fallbackUsed: false,
+        appliedTier: null,
+        rules: result,
+        warnings,
+        error: result.blockedBy.reason,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    rated.push({
+      ...rate,
+      service_name: displayNameFor(rate, result, upsBoxes.length, ruleBoxes.length, settings),
+      total_price: String(result.totalCents),
+    });
+  }
+
   return {
-    rates: withPlugCharge(
-      applyPricing(upsRates, services, settings, payload.rate.currency, tier),
-      plug,
-      settings,
-    ),
+    rates: rated,
     packing,
     packages,
     upsRates,
-    fallbackUsed: false,
-    appliedTier: toAppliedTier(tier),
-    plug,
-    stateBlocked: null,
+    fallbackUsed,
+    appliedTier: fallbackUsed || packages.length === 0 ? null : toAppliedTier(tier),
+    rules: outcome ?? noRules(),
     warnings,
+    ...(error ? { error } : {}),
     durationMs: Date.now() - startedAt,
   };
 }
 
 /**
- * Add the plug charge to each woody rate, for a mixed cart.
- *
- * Added AFTER `applyPricing` has finished, which is what keeps the plug charge
- * clear of the tier, percentAdjust, flatAdjust, minPrice floor and handling fee
- * -- all of those have already been applied to the woody half by the time this
- * runs, and none of them touch the sum.
- *
- * A woody-only cart passes straight through, so nothing about today's behaviour
- * changes for it, including the rate name.
+ * The shipment as buckets: one for the UPS-priced boxes, one per fixed-price
+ * box name. A name rather than a box, so two plug boxes are one bucket with
+ * boxCount 2 and a per-box rule multiplies correctly.
  */
-function withPlugCharge(
-  rates: CarrierRate[],
-  plug: { hasPlugs: boolean; chargeCents: number },
-  settings: Settings,
-): CarrierRate[] {
-  if (!plug.hasPlugs) return rates;
+function bucketsFrom(
+  packing: PackResult,
+  valueByRef: Map<string, number>,
+  woodyAmountCents = 0,
+): Bucket[] {
+  const upsBoxes = packing.boxes.filter((packed) => packed.box.upsPriced !== false);
+  const value = (unit: { ref: string }) => valueByRef.get(unit.ref) ?? 0;
 
-  return rates.map((rate) => ({
-    ...rate,
-    service_name: settings.mixedDisplayName,
-    total_price: String(Math.max(0, Number(rate.total_price) + plug.chargeCents)),
-  }));
+  const woody: Bucket = {
+    key: "woody",
+    amountCents: woodyAmountCents,
+    subtotalCents: upsBoxes.reduce(
+      (total, packed) => total + packed.contents.reduce((n, u) => n + value(u), 0),
+      0,
+    ),
+    itemCount: upsBoxes.reduce((n, packed) => n + packed.contents.length, 0),
+    boxCount: upsBoxes.length,
+    tags: [...new Set(upsBoxes.flatMap((packed) => packed.contents.map((u) => u.tag)))],
+  };
+
+  const fixed = new Map<string, Bucket>();
+  for (const packed of packing.boxes.filter((p) => p.box.upsPriced === false)) {
+    const key = `box:${packed.box.name}`;
+    const bucket = fixed.get(key) ?? {
+      key,
+      amountCents: 0,
+      subtotalCents: 0,
+      itemCount: 0,
+      boxCount: 0,
+      tags: [] as string[],
+    };
+    bucket.boxCount += 1;
+    bucket.itemCount += packed.contents.length;
+    for (const unit of packed.contents) {
+      bucket.subtotalCents += value(unit);
+      if (!bucket.tags!.includes(unit.tag)) bucket.tags!.push(unit.tag);
+    }
+    fixed.set(key, bucket);
+  }
+
+  return [woody, ...fixed.values()];
+}
+
+/** Whole-cart merchandise value, for order-scope subtotal conditions. */
+function cartSubtotalCents(items: Array<{ price: number; quantity: number }>): number {
+  return items.reduce(
+    (total, item) =>
+      total +
+      Math.max(0, Math.round(Number(item.price) || 0)) * Math.max(0, Math.floor(item.quantity)),
+    0,
+  );
+}
+
+/** An empty outcome, for the paths that never reach rule evaluation. */
+function noRules(): RuleOutcome {
+  return {
+    buckets: [],
+    orderAdjustmentCents: 0,
+    applied: [],
+    blockedBy: null,
+    displayNameOverride: null,
+    totalCents: 0,
+  };
+}
+
+/**
+ * What the rate is called at checkout.
+ *
+ * Unchanged from before the rules engine: a woody-only cart keeps the service's
+ * own name, a cart of only rule-priced boxes takes the plug name, and a mixed
+ * cart takes the mixed name. A rule's `display_name_override` replaces the
+ * first two; the mixed name stays a setting because no single rule knows the
+ * cart is mixed.
+ */
+function displayNameFor(
+  rate: CarrierRate,
+  outcome: RuleOutcome,
+  upsBoxCount: number,
+  ruleBoxCount: number,
+  settings: Settings,
+): string {
+  if (ruleBoxCount === 0) return rate.service_name;
+  if (upsBoxCount === 0) return outcome.displayNameOverride ?? settings.plugDisplayName;
+  return settings.mixedDisplayName;
 }
 
 /**
@@ -413,7 +519,9 @@ export function applyPricing(
     let cents = Math.round(baseCents * (1 + percentAdjust));
     cents += flatAdjustCents;
     cents = Math.max(cents, config?.minPriceCents ?? 0);
-    cents += settings.handlingFeeCents;
+    // The handling fee used to be added here. It is a `flat_per_order` rule
+    // now, applied after this, so that every money adjustment lives in one
+    // place and shows up in the rule list when a price is queried.
     cents = Math.max(0, cents);
 
     rates.push({
@@ -448,7 +556,7 @@ function buildFallbackRates(
   currency: string,
 ): CarrierRate[] {
   if (settings.fallbackMode === "none") return [];
-  const cents = boxCount * settings.fallbackCentsPerBox + settings.handlingFeeCents;
+  const cents = boxCount * settings.fallbackCentsPerBox;
   return [
     {
       // Reads the same as a priced rate. When UPS is unreachable the shopper
