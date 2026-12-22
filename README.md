@@ -161,20 +161,32 @@ cannot silently send plugs back through the packer.
 
 ### Seasonal shipping restriction
 
-Past a point in the season the store stops shipping to the far west and the deep
-south. **Settings → Seasonal shipping restriction** turns that on, and it applies
-to **every cart — trees, shrubs and plugs alike**. The limit is transit time and
-heat, not what is in the box: a tree in a 72-inch carton spends the same days in
-a truck as a tray of plugs.
+Past a point in the season the store stops shipping to Japanese beetle quarantine
+states. **Settings → Seasonal shipping restriction** turns that on, and it
+applies to **every cart — trees, shrubs and plugs alike**.
+
+It is a quarantine boundary, not a transit-time one. Under the [U.S. Domestic
+Japanese Beetle Harmonization Plan](https://www.nationalplantboard.org/uploads/1/3/6/7/136771235/u.s._domestic_japanese_beetle_domestic_harmonization_plan_update_dec_2024.pdf),
+Category 1 states (AZ, CA, HI, ID, NV, OR, UT, WA) treat the beetle as a
+quarantine pest and Category 2 states regulate it; both require a Japanese Beetle
+Compliance Agreement for host material arriving from an infested state. Buffalo
+is in New York — Category 3, generally infested and unregulated — so everything
+shipped from here is host material from an infested origin. A tree is as much
+host material as a tray of plugs, which is why the restriction ignores cart
+contents.
 
 When on, a destination outside `allowedShippingStates` gets **no shipping option
 at all**. The check runs before anything else in the pipeline, so a closed
 destination costs neither a UPS call nor a Shopify tag lookup.
 
-The default list is the in-season footprint — 31 states, excluding the west (AZ,
-CA, CO, ID, MT, NV, OR, UT, WA, WY and others) and parts of the deep south. It
-defaults to **off**, because switching it on withholds rates across roughly
-twenty states and should be deliberate.
+The default list is 31 states: broadly Categories 3 and 4, where the beetle has
+no regulatory significance. It excludes all eight Category 1 states and every
+Category 2 state except NM and SD. It defaults to **off**, because switching it
+on withholds rates across roughly twenty states — California and Texas among
+them — and should be deliberate.
+
+Category membership is revised periodically, so re-check the plan against this
+list each season rather than assuming it still holds.
 
 A state can have a pricing tier and still be closed: the restriction wins. An
 empty allow-list is refused rather than saved, since it would close the store

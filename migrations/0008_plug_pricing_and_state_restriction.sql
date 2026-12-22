@@ -20,11 +20,19 @@ ALTER TABLE settings ADD COLUMN plug_display_name TEXT NOT NULL DEFAULT 'First W
 ALTER TABLE settings ADD COLUMN mixed_display_name TEXT NOT NULL DEFAULT 'Trees & shrubs: first full week of April / Plugs: first week of May - UPS';
 
 -- SEASONAL SHIPPING RESTRICTION. Past a point in the year the store stops
--- shipping to the far west and the deep south entirely -- not just plugs. A tree
--- in a 72-inch box spends the same days in a truck as a tray of plugs does, and
--- the limit is transit time and heat, not what is in the box. So this gates
--- EVERY cart: with it on, a destination outside the allowed list gets no rates
--- at all, whatever it contains.
+-- shipping to Japanese beetle quarantine states entirely -- not just plugs.
+--
+-- Under the U.S. Domestic Japanese Beetle Harmonization Plan, Category 1 states
+-- (AZ, CA, HI, ID, NV, OR, UT, WA) treat the beetle as a quarantine pest and
+-- Category 2 states regulate it; both require a Japanese Beetle Compliance
+-- Agreement for host material arriving from an infested state. Buffalo is in
+-- New York, which is Category 3 -- generally infested, unregulated -- so
+-- everything shipped from here is host material from an infested origin.
+--
+-- The default allow-list below is the merchant's established practice: broadly
+-- Categories 3 and 4, where the beetle has no regulatory significance. It is a
+-- quarantine boundary, not a transit-time one, which is why it gates EVERY cart
+-- regardless of contents -- a tree is as much host material as a tray of plugs.
 --
 -- Default OFF, and the default list is the in-season footprint. Turning it on
 -- withholds rates from real customers across roughly twenty states, which should

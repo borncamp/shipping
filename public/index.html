@@ -797,10 +797,12 @@ function renderSettings() {
       (v) => { s.stateRestrictionEnabled = v === "true"; render(); })),
   ));
   card7.append(el("p", { className: "hint" },
-    "Applies to EVERY cart \u2014 trees, shrubs and plugs alike. The limit is transit " +
-    "time and heat, not what is in the box, so a tree takes as long in a truck as a " +
-    "tray of plugs. Turning this on withholds rates entirely rather than charging " +
-    "more: affected customers see no shipping option at all."));
+    "Applies to EVERY cart \u2014 trees, shrubs and plugs alike. This is the Japanese " +
+    "beetle quarantine boundary: Category 1 states treat the beetle as a quarantine " +
+    "pest and Category 2 states regulate it, and everything shipped from Buffalo is " +
+    "host material from an infested (Category 3) origin \u2014 so a tree is as " +
+    "regulated as a tray of plugs. Turning this on withholds rates entirely rather " +
+    "than charging more: affected customers see no shipping option at all."));
   if (s.stateRestrictionEnabled) {
     card7.append(el("div", { className: "row" },
       field(`Shipping to (${(s.allowedShippingStates ?? []).length} states)`, el("input", {

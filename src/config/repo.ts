@@ -66,11 +66,16 @@ export interface Settings {
   /**
    * Seasonal shipping restriction, shop-wide.
    *
-   * Past a point in the year the store stops shipping to the far west and the
-   * deep south entirely. The limit is transit time and heat, not what is in the
-   * box -- a tree in a 72-inch carton spends the same days in a truck as a tray
-   * of plugs -- so this gates EVERY cart. With it on, a destination outside
-   * `allowedShippingStates` gets no rates at all, whatever it contains.
+   * Past a point in the year the store stops shipping to Japanese beetle
+   * quarantine states. Category 1 states under the U.S. Domestic Japanese Beetle
+   * Harmonization Plan treat the beetle as a quarantine pest and Category 2
+   * states regulate it; both need a compliance agreement for host material from
+   * an infested origin, and Buffalo (New York, Category 3) is one.
+   *
+   * A quarantine boundary, not a transit-time one, so it gates EVERY cart
+   * regardless of contents -- a tree is as much host material as a tray of
+   * plugs. With it on, a destination outside `allowedShippingStates` gets no
+   * rates at all.
    */
   stateRestrictionEnabled: boolean;
   allowedShippingStates: string[];

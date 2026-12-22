@@ -212,7 +212,10 @@ async function getConfig(env: Env, shop: QuoteShop) {
       allowedStates: config.settings.allowedShippingStates,
       howItWorks: config.settings.stateRestrictionEnabled
         ? "ON: any cart to a state outside allowedStates gets NO rates at all, whatever " +
-          "it contains — trees and shrubs included. The limit is transit time and heat."
+          "it contains — trees and shrubs included. This is a Japanese beetle quarantine " +
+          "boundary, not a transit-time one: everything shipped from Buffalo is host " +
+          "material from an infested (Category 3) origin, so a tree is as regulated as a " +
+          "tray of plugs."
         : "OFF: the store ships anywhere a pricing tier covers. Turned on later in the " +
           "season, it withholds rates entirely for states outside allowedStates.",
     },
