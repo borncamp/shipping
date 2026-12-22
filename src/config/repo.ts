@@ -36,7 +36,17 @@ export interface Settings {
    */
   rateMode: RateMode;
   testModeKeyword: string;
+  /**
+   * The line shown under the rate at checkout.
+   *
+   * Deliberately not a transit estimate: orders are taken now and ship in a
+   * fixed window, so how fast UPS moves a parcel once it is collected tells the
+   * shopper nothing useful and reads as a delivery promise.
+   */
+  rateDescription: string;
 }
+
+export const DEFAULT_RATE_DESCRIPTION = "Tracking number provided";
 
 export type RateMode = "disabled" | "test" | "live";
 
@@ -144,6 +154,7 @@ export async function getSettings(db: D1Database, shopId: number): Promise<Setti
           : "own_box",
     rateMode: parseRateMode(row?.rate_mode),
     testModeKeyword: row?.test_mode_keyword ?? "Biggles McGoo",
+    rateDescription: row?.rate_description ?? DEFAULT_RATE_DESCRIPTION,
   };
 }
 

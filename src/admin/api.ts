@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { quoteShipment } from "../carrier/quote.js";
 import {
+  DEFAULT_RATE_DESCRIPTION,
   getActiveProducts,
   getBoxes,
   getPricingTiers,
@@ -277,7 +278,7 @@ adminApi.put("/settings", async (c) => {
        origin_json = ?, residential_default = ?, customer_classification = ?,
        ups_env = ?, handling_fee_cents = ?, fallback_mode = ?,
        fallback_cents_per_box = ?, unmatched_tag_behavior = ?,
-       rate_mode = ?, test_mode_keyword = ?
+       rate_mode = ?, test_mode_keyword = ?, rate_description = ?
      WHERE shop_id = ?`,
   )
     .bind(
@@ -297,6 +298,9 @@ adminApi.put("/settings", async (c) => {
       // An empty keyword would match nothing and silently hide every rate, so
       // fall back to the default rather than storing a blank.
       String(body.testModeKeyword ?? "").trim() || "Biggles McGoo",
+      // A blank description would leave the rate with no explanatory line at
+      // all, which is how the transit estimate came to be filling that space.
+      String(body.rateDescription ?? "").trim() || DEFAULT_RATE_DESCRIPTION,
       shopId,
     )
     .run();

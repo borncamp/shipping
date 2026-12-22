@@ -101,6 +101,28 @@ tier, which the schema enforces as well as the editor.
 Which tier priced a quote is recorded on every row of the rate log and shown on
 the **Test Rate** screen, so calibration stays per tier.
 
+### What the shopper reads
+
+The rate carries **no delivery estimate**. Orders are taken now and ship in a
+fixed window, so UPS transit time answers a question nobody asked and reads as a
+promise. Concretely:
+
+- `service_name` comes from `service_config.display_name`, which carries the ship
+  window, e.g. `First Full Week Of April - UPS`.
+- `description` comes from **Settings → line shown under the rate**, default
+  `Tracking number provided`. Change it per season without a deploy.
+- `min_delivery_date` / `max_delivery_date` are **never sent**. Shopify renders
+  its own "N business days" line from those two fields, so sending them would
+  contradict the ship window.
+
+UPS's estimate is still parsed, kept in the rate log, and shown on the **Test
+Rate** screen — it just never reaches the customer.
+
+The fallback rate (UPS unreachable) uses the same wording so a rating failure is
+invisible to the shopper. Its name is the constant `FALLBACK_SERVICE_NAME` in
+[src/carrier/quote.ts](src/carrier/quote.ts); keep it in step with
+`display_name` when the ship window changes.
+
 ## Setup
 
 **Full step-by-step, including go-live and troubleshooting: [docs/SETUP.md](docs/SETUP.md).**

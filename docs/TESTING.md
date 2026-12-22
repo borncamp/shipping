@@ -43,6 +43,7 @@ test/workers/tags.test.ts         tag cache and live-lookup fallback
 test/workers/cache.test.ts        TTL cache
 test/workers/coverage.test.ts     coverage report + shipping-tag vocabulary
 test/workers/pricing-tiers.test.ts zone tiers end to end, incl. the 0006 upgrade
+test/workers/rate-presentation.test.ts what checkout shows: wording, and no delivery dates
 test/workers/shopify-auth.test.ts client credentials grant, token caching
 test/workers/helpers.ts           schema reset, seeding, payload builders
 test/workers/fetch-stub.ts        per-test control of outbound HTTP
@@ -74,6 +75,12 @@ and shows up only as slightly wrong prices. `pricing.test.ts` also pins the six
 reference shipments the zone tiers were signed off against, with the real UPS
 published rates quoted in December 2026, so a change to the formula cannot
 quietly move a price someone has already agreed to.
+
+**What the customer reads.** The rate must carry no delivery estimate, by any
+route: orders ship in a window months out, so a transit time reads as a promise.
+Tests assert on the response body Shopify actually receives, and one serialises
+each rate and greps it for transit wording, so a future field cannot reintroduce
+an estimate by a path nobody thought to assert on.
 
 **The failure modes.** UPS timing out, UPS erroring, OAuth failing, the tag
 lookup failing, the rate log write failing — each has a test asserting the

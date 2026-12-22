@@ -14,6 +14,7 @@ const SETTINGS: Settings = {
   unmatchedTagBehavior: "own_box",
   rateMode: "live" as const,
   testModeKeyword: "Biggles McGoo",
+  rateDescription: "Tracking number provided",
 };
 
 const UPS_RATES: UpsRate[] = [
@@ -136,23 +137,59 @@ describe("applyPricing", () => {
     expect(rates.map((r) => r.service_name)).toEqual(["Fast", "Cheap"]);
   });
 
-  it("passes delivery estimates through in Shopify's date format", () => {
+  it("sends no delivery dates, even though UPS gave an estimated arrival", () => {
+    // Shopify renders its own "N business days" line from these two fields.
+    // Orders ship in a window months out, so any estimate drawn from UPS transit
+    // time contradicts it. UPS_RATES[0] deliberately carries an arrival date.
     const rates = applyPricing(UPS_RATES, [service()], SETTINGS, "USD");
 
-    expect(rates[0]!.min_delivery_date).toBe("2026-02-12 00:00:00 -0000");
-    expect(rates[0]!.max_delivery_date).toBe("2026-02-12 00:00:00 -0000");
-    expect(rates[0]!.description).toBe("4 business days in transit");
+    expect(rates[0]!.min_delivery_date).toBeUndefined();
+    expect(rates[0]!.max_delivery_date).toBeUndefined();
   });
 
-  it("omits delivery dates when UPS gave none", () => {
+  it("describes the rate with the configured line, not UPS transit time", () => {
+    const rates = applyPricing(UPS_RATES, [service()], SETTINGS, "USD");
+
+    expect(rates[0]!.description).toBe("Tracking number provided");
+    expect(rates[0]!.description).not.toMatch(/transit|business day/i);
+  });
+
+  it("takes the description from settings so it changes without a deploy", () => {
     const rates = applyPricing(
       UPS_RATES,
-      [service({ upsServiceCode: "02" })],
+      [service()],
+      { ...SETTINGS, rateDescription: "Ships first full week of April" },
+      "USD",
+    );
+    expect(rates[0]!.description).toBe("Ships first full week of April");
+  });
+
+  it("omits the description rather than emitting a blank line", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service()],
+      { ...SETTINGS, rateDescription: "" },
+      "USD",
+    );
+    expect(rates[0]!.description).toBeUndefined();
+  });
+
+  it("names the rate from service_config, which carries the ship window", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service({ displayName: "First Full Week Of April - UPS" })],
       SETTINGS,
       "USD",
     );
-    expect(rates[0]!.min_delivery_date).toBeUndefined();
-    expect(rates[0]!.description).toBeUndefined();
+    expect(rates[0]!.service_name).toBe("First Full Week Of April - UPS");
+  });
+
+  it("leaves no transit wording anywhere in a rate", () => {
+    // A blanket check: the shopper must not be shown a delivery estimate by any
+    // route, whichever field a future change might put one in.
+    for (const rate of applyPricing(UPS_RATES, [], SETTINGS, "USD")) {
+      expect(JSON.stringify(rate)).not.toMatch(/transit|business day|delivery_date/i);
+    }
   });
 });
 
@@ -247,8 +284,8 @@ describe("applyPricing: destination tiers", () => {
     );
     expect(withTier!.service_name).toBe("UPS Calculated (Shipping Calc)");
     expect(withTier!.service_code).toBe("UPS_03");
-    expect(withTier!.description).toBe("4 business days in transit");
-    expect(withTier!.min_delivery_date).toBe("2026-02-12 00:00:00 -0000");
+    expect(withTier!.description).toBe("Tracking number provided");
+    expect(withTier!.min_delivery_date).toBeUndefined();
   });
 
   it("never emits a negative price under a tier either", () => {

@@ -736,6 +736,21 @@ function renderSettings() {
     "the address too if a stale result looks wrong."));
   section.append(card4);
 
+  const card5 = el("div", { className: "card" });
+  card5.append(el("div", { className: "row" },
+    field("Line shown under the rate at checkout", el("input", {
+      value: s.rateDescription ?? "", style: "width:340px",
+      oninput: (e) => { s.rateDescription = e.target.value; },
+    })),
+  ));
+  card5.append(el("p", { className: "hint" },
+    "Shown beneath the shipping option. Deliberately not a transit estimate: orders " +
+    "ship in a fixed window, so how fast UPS moves a parcel once collected reads as a " +
+    "delivery promise we have not made. The app sends no delivery dates, so Shopify " +
+    "draws no estimate of its own either. Blank resets to " +
+    "\u201cTracking number provided\u201d."));
+  section.append(card5);
+
   const msg = el("span", { id: "setMsg" });
   section.append(el("div", { className: "bar" },
     el("button", {

@@ -4,11 +4,10 @@ import { pack } from "../packing/pack.js";
 import type { BoxSpec, CartUnit, PackResult } from "../packing/types.js";
 import type { AdminClient } from "../shopify/admin.js";
 import { matchTag, resolveProductTags } from "../shopify/tags.js";
-import {
-  type CarrierAddress,
-  type CarrierRate,
-  type CarrierRateRequest,
-  toCarrierDate,
+import type {
+  CarrierAddress,
+  CarrierRate,
+  CarrierRateRequest,
 } from "../shopify/types.js";
 import { getUpsToken } from "../ups/oauth.js";
 import {
@@ -21,6 +20,16 @@ import {
 import { type AppliedTier, findTierForState, toAppliedTier } from "./tiers.js";
 
 const GRAMS_PER_LB = 453.59237;
+
+/**
+ * What the fallback rate is called at checkout.
+ *
+ * Mirrors service_config.display_name for the enabled service, which carries the
+ * ship window. It is a constant rather than a lookup because the fallback fires
+ * when the configured services could not be priced at all; see the note in the
+ * README about keeping the two in step each season.
+ */
+const FALLBACK_SERVICE_NAME = "First Full Week Of April - UPS";
 
 export interface QuoteDeps {
   db: D1Database;
@@ -296,15 +305,12 @@ export function applyPricing(
       service_code: `UPS_${upsRate.serviceCode}`,
       total_price: String(cents),
       currency,
-      description: upsRate.businessDaysInTransit
-        ? `${upsRate.businessDaysInTransit} business day${upsRate.businessDaysInTransit === 1 ? "" : "s"} in transit`
-        : undefined,
-      min_delivery_date: upsRate.estimatedArrival
-        ? toCarrierDate(upsRate.estimatedArrival)
-        : undefined,
-      max_delivery_date: upsRate.estimatedArrival
-        ? toCarrierDate(upsRate.estimatedArrival)
-        : undefined,
+      description: settings.rateDescription || undefined,
+      // No min/max_delivery_date on purpose. Shopify renders its own estimate
+      // from those two fields ("1 business day"), which would contradict a ship
+      // window months out. UPS's own estimate still arrives on `upsRates` and is
+      // kept in the rate log, so calibration and the Test Rate screen can see
+      // transit times without the customer being shown them.
       sortOrder: config?.sortOrder ?? 999,
     });
   }
@@ -329,11 +335,14 @@ function buildFallbackRates(
   const cents = boxCount * settings.fallbackCentsPerBox + settings.handlingFeeCents;
   return [
     {
-      service_name: "Shipping",
+      // Reads the same as a priced rate. When UPS is unreachable the shopper
+      // should not be able to tell -- a line that says "Shipping / Estimated
+      // shipping" next to the usual wording advertises that something broke.
+      service_name: FALLBACK_SERVICE_NAME,
       service_code: "FALLBACK",
       total_price: String(Math.max(0, cents)),
       currency,
-      description: "Estimated shipping",
+      description: settings.rateDescription || undefined,
     },
   ];
 }
