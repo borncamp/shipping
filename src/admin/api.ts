@@ -3,14 +3,18 @@ import { quoteShipment } from "../carrier/quote.js";
 import {
   getActiveProducts,
   getBoxes,
+  getPricingTiers,
   getServices,
   getSettings,
   getShippingTags,
   getShopByDomain,
   parseRateMode,
+  setPricingTiers,
   setShippingTags,
   tagPrecedence,
+  type PricingTierInput,
 } from "../config/repo.js";
+import { validatePricingTiers } from "../carrier/tiers.js";
 import { matchTag } from "../shopify/tags.js";
 import { ensureShop } from "../config/seed.js";
 import type { Env } from "../env.js";
@@ -67,11 +71,12 @@ adminApi.use("*", async (c, next) => {
 
 adminApi.get("/config", async (c) => {
   const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
-  const [boxes, services, settings, shop] = await Promise.all([
+  const [boxes, services, settings, shop, pricingTiers] = await Promise.all([
     getBoxes(c.env.DB, shopId),
     getServices(c.env.DB, shopId),
     getSettings(c.env.DB, shopId),
     getShopByDomain(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN),
+    getPricingTiers(c.env.DB, shopId),
   ]);
 
   // The picker offers the stored vocabulary UNION whatever rules already use, so
@@ -107,6 +112,7 @@ adminApi.get("/config", async (c) => {
     boxes,
     services,
     settings,
+    pricingTiers,
     shippingTags,
     knownTags: shippingTags.map((t) => t.tag),
     upsServiceNames: UPS_SERVICE_NAMES,
@@ -242,6 +248,26 @@ adminApi.put("/services", async (c) => {
   return c.json({ ok: true, services: await getServices(c.env.DB, shopId) });
 });
 
+/**
+ * Tiers are replaced wholesale, like boxes and services.
+ *
+ * Validation runs before the first write: a state claimed by two tiers would
+ * otherwise fail on the schema's primary key partway through, leaving the table
+ * half-saved and the merchant with a constraint error instead of a sentence.
+ */
+adminApi.put("/pricing-tiers", async (c) => {
+  const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
+  const tiers = await c.req.json<PricingTierInput[]>();
+
+  if (!Array.isArray(tiers)) return c.json({ error: "Expected an array of tiers" }, 400);
+
+  const problems = validatePricingTiers(tiers);
+  if (problems.length > 0) return c.json({ error: problems.join(" ") }, 400);
+
+  await setPricingTiers(c.env.DB, shopId, tiers);
+  return c.json({ ok: true, pricingTiers: await getPricingTiers(c.env.DB, shopId) });
+});
+
 adminApi.put("/settings", async (c) => {
   const { shopId } = await ensureShop(c.env.DB, c.env.SHOPIFY_SHOP_DOMAIN);
   const body = await c.req.json<Record<string, any>>();
@@ -293,10 +319,11 @@ adminApi.post("/test-rate", async (c) => {
     origin?: Record<string, string>;
   }>();
 
-  const [boxes, services, settings] = await Promise.all([
+  const [boxes, services, settings, tiers] = await Promise.all([
     getBoxes(c.env.DB, shopId),
     getServices(c.env.DB, shopId),
     getSettings(c.env.DB, shopId),
+    getPricingTiers(c.env.DB, shopId),
   ]);
 
   // Synthesise one pseudo-product per tag so the normal pipeline runs unchanged.
@@ -349,6 +376,7 @@ adminApi.post("/test-rate", async (c) => {
       settings,
       boxes,
       services,
+      tiers,
       adminClient: null,
       upsClientId: c.env.UPS_CLIENT_ID,
       upsClientSecret: c.env.UPS_CLIENT_SECRET,
@@ -360,6 +388,9 @@ adminApi.post("/test-rate", async (c) => {
   return c.json({
     rates: result.rates,
     upsRates: result.upsRates,
+    // Which band priced it. The whole point of this screen is comparing our
+    // price against a real label, and that comparison is per tier now.
+    appliedTier: result.appliedTier,
     packages: result.packages,
     packing: {
       exact: result.packing.exact,
@@ -448,7 +479,7 @@ adminApi.get("/logs", async (c) => {
 
   const { results } = await c.env.DB.prepare(
     `SELECT id, ts, request_json, packing_json, ups_summary_json, rates_json,
-            duration_ms, error
+            duration_ms, error, tier_name
      FROM rate_log WHERE shop_id = ? ORDER BY ts DESC, id DESC LIMIT ?`,
   )
     .bind(shopId, limit)
@@ -460,6 +491,7 @@ adminApi.get("/logs", async (c) => {
       ts: row.ts,
       durationMs: row.duration_ms,
       error: row.error,
+      tierName: row.tier_name,
       request: parse(row.request_json),
       packing: parse(row.packing_json),
       ups: parse(row.ups_summary_json),

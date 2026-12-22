@@ -1,4 +1,4 @@
-import type { Settings, ServiceConfig } from "../config/repo.js";
+import type { PricingTier, Settings, ServiceConfig } from "../config/repo.js";
 import { tagPrecedence } from "../config/repo.js";
 import { pack } from "../packing/pack.js";
 import type { BoxSpec, CartUnit, PackResult } from "../packing/types.js";
@@ -18,6 +18,7 @@ import {
   type UpsPackage,
   type UpsRate,
 } from "../ups/rating.js";
+import { type AppliedTier, findTierForState, toAppliedTier } from "./tiers.js";
 
 const GRAMS_PER_LB = 453.59237;
 
@@ -27,6 +28,11 @@ export interface QuoteDeps {
   settings: Settings;
   boxes: BoxSpec[];
   services: ServiceConfig[];
+  /**
+   * Destination pricing tiers. Omitted means "no tiers configured", which
+   * prices every destination off the service's own adjustment.
+   */
+  tiers?: PricingTier[];
   adminClient: AdminClient | null;
   upsClientId: string;
   upsClientSecret: string;
@@ -45,6 +51,8 @@ export interface QuoteResult {
   packages: UpsPackage[];
   upsRates: UpsRate[];
   fallbackUsed: boolean;
+  /** The tier that priced this quote, or null when none covered the state. */
+  appliedTier: AppliedTier | null;
   warnings: string[];
   error?: string;
   durationMs: number;
@@ -114,6 +122,7 @@ export async function quoteShipment(
         packages: [],
         upsRates: [],
         fallbackUsed: false,
+        appliedTier: null,
         warnings,
         error: "Cart contains items with no configured packing tag",
         durationMs: Date.now() - startedAt,
@@ -162,6 +171,7 @@ export async function quoteShipment(
       packages,
       upsRates: [],
       fallbackUsed: false,
+      appliedTier: null,
       warnings,
       error: "Nothing to ship after packing",
       durationMs: Date.now() - startedAt,
@@ -211,18 +221,26 @@ export async function quoteShipment(
       packages,
       upsRates: [],
       fallbackUsed: fallback.length > 0,
+      // The flat per-box fallback is not a UPS rate, so no tier priced it.
+      appliedTier: null,
       warnings,
       error: error ?? "UPS returned no rates",
       durationMs: Date.now() - startedAt,
     };
   }
 
+  // Which pricing band this destination falls in. Resolved from the same
+  // province Shopify sent, so the tier a quote was priced with is the tier the
+  // rate log names.
+  const tier = findTierForState(deps.tiers ?? [], payload.rate.destination.province);
+
   return {
-    rates: applyPricing(upsRates, services, settings, payload.rate.currency),
+    rates: applyPricing(upsRates, services, settings, payload.rate.currency, tier),
     packing,
     packages,
     upsRates,
     fallbackUsed: false,
+    appliedTier: toAppliedTier(tier),
     warnings,
     durationMs: Date.now() - startedAt,
   };
@@ -234,12 +252,25 @@ export async function quoteShipment(
  * This is the ASR-style adjustment: UPS published rate scaled by percentAdjust
  * to approximate what Shopify Shipping actually bills for the label, plus any
  * flat adjustment and handling fee.
+ *
+ * `tier` is the destination's pricing band. When one covers the destination it
+ * supplies percentAdjust and flatAdjustCents in place of the service's own,
+ * because how far a parcel travels moves the published-rate-to-label ratio far
+ * more than which service carries it. The floor (`minPriceCents`) and the
+ * handling fee are unchanged either way: those answer "what is this worth to
+ * ship at all", which a tier has nothing to say about.
+ *
+ * The tier is applied to every priced service rather than to Ground alone.
+ * Ground is the only service enabled today, so this is the same behaviour now
+ * and the right one when another is turned on -- a per-service opt-out can be
+ * added if one ever needs its own slope.
  */
 export function applyPricing(
   upsRates: UpsRate[],
   services: ServiceConfig[],
   settings: Settings,
   currency: string,
+  tier: PricingTier | null = null,
 ): CarrierRate[] {
   const byCode = new Map(services.map((s) => [s.upsServiceCode, s]));
   const passthrough = services.length === 0;
@@ -250,9 +281,12 @@ export function applyPricing(
     const config = byCode.get(upsRate.serviceCode);
     if (!passthrough && (!config || !config.enabled)) continue;
 
+    const percentAdjust = tier ? tier.percentAdjust : (config?.percentAdjust ?? 0);
+    const flatAdjustCents = tier ? tier.flatAdjustCents : (config?.flatAdjustCents ?? 0);
+
     const baseCents = Math.round(upsRate.totalCharges * 100);
-    let cents = Math.round(baseCents * (1 + (config?.percentAdjust ?? 0)));
-    cents += config?.flatAdjustCents ?? 0;
+    let cents = Math.round(baseCents * (1 + percentAdjust));
+    cents += flatAdjustCents;
     cents = Math.max(cents, config?.minPriceCents ?? 0);
     cents += settings.handlingFeeCents;
     cents = Math.max(0, cents);

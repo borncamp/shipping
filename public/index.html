@@ -125,6 +125,14 @@ const CITIES = [
 /** Where the shop ships from, used to seed the Test Rate origin. */
 const DEFAULT_ORIGIN_CITY = "Buffalo";
 
+/** Every US state plus DC, so the tier editor can name what no tier covers. */
+const US_STATES = [
+  "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
+  "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
+  "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
+  "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+];
+
 function cityPreset(name) {
   const city = CITIES.find((c) => c.name === name);
   return {
@@ -548,6 +556,11 @@ function renderServices() {
     "Checkout price = UPS published rate × (1 + adjust) + flat, floored at the minimum, " +
     "plus the handling fee from Settings. Use a negative adjust to approximate what " +
     "Shopify Shipping actually bills you for the label."));
+  section.append(el("p", { className: "hint" },
+    "Where a pricing tier covers the destination state it supplies the adjust % and the " +
+    "flat add-on instead of these, so the values here apply only to states no tier " +
+    "covers. The minimum and the handling fee always come from here. " +
+    "Tiers are on the Settings tab."));
 
   const table = el("table");
   table.append(el("thead", {}, el("tr", {},
@@ -687,6 +700,7 @@ function renderSettings() {
       (v) => { s.unmatchedTagBehavior = v; })),
   ));
   section.append(card3);
+  section.append(renderPricingTiers());
 
   const card4 = el("div", { className: "card" });
   card4.append(el("div", { className: "row" },
@@ -759,6 +773,135 @@ function renderSettings() {
       el("pre", {}, config.shop.callbackUrl));
   }
   return section;
+}
+
+// --- Pricing tiers ----------------------------------------------------------
+
+/** States typed as a list -> the normalised codes, deduped, in typed order. */
+function parseStates(text) {
+  const seen = [];
+  for (const raw of String(text).split(/[\s,;]+/)) {
+    const code = raw.trim().toUpperCase();
+    if (code && !seen.includes(code)) seen.push(code);
+  }
+  return seen;
+}
+
+/**
+ * Which tiers claim each state. The server refuses an overlap outright, so the
+ * point of checking here is to say WHERE the clash is while it is still being
+ * typed, rather than after a failed save.
+ */
+function tierStateConflicts(tiers) {
+  const owners = new Map();
+  for (const tier of tiers) {
+    for (const state of tier.states) {
+      const list = owners.get(state) ?? [];
+      if (!list.includes(tier.name)) list.push(tier.name);
+      owners.set(state, list);
+    }
+  }
+  const problems = [];
+  for (const [state, names] of owners) {
+    if (names.length > 1) {
+      problems.push(`${state} is in both "${names[0]}" and "${names[1]}".`);
+    }
+    if (!/^[A-Z]{2}$/.test(state)) {
+      problems.push(`"${state}" is not a two-letter state code.`);
+    }
+  }
+  const names = tiers.map((t) => t.name.trim().toLowerCase());
+  for (const [i, name] of names.entries()) {
+    if (!name) problems.push("Every tier needs a name.");
+    else if (names.indexOf(name) !== i) problems.push(`Two tiers are both called "${tiers[i].name}".`);
+  }
+  return [...new Set(problems)];
+}
+
+function renderPricingTiers() {
+  const tiers = config.pricingTiers;
+  const card = el("div", { className: "card" });
+
+  card.append(el("label", {}, "Pricing tiers by destination state"));
+  card.append(el("p", { className: "hint" },
+    "A tier replaces the service's adjust % and flat add-on for destinations in its " +
+    "states, because how far a parcel travels moves the published-rate-to-label ratio " +
+    "more than the service does. The minimum price and the handling fee are unaffected. " +
+    "A state in no tier falls back to the Services tab."));
+
+  const problems = tierStateConflicts(tiers);
+  if (problems.length > 0) {
+    card.append(el("div", { className: "err" }, problems.join(" ")));
+  }
+
+  // Every state a tier claims, so "what is left over" is answerable without
+  // cross-reading three text boxes.
+  const claimed = new Set(tiers.flatMap((t) => t.states));
+  const uncovered = US_STATES.filter((code) => !claimed.has(code));
+
+  tiers.forEach((tier, index) => {
+    const block = el("div", { className: "loadout", style: "display:block" });
+    block.append(el("div", { className: "row" },
+      el("div", {}, el("label", {}, "Tier"), el("input", {
+        value: tier.name, style: "width:120px",
+        oninput: (e) => { tier.name = e.target.value; },
+      })),
+      el("div", {}, el("label", {}, "Adjust %"), el("input", {
+        type: "number", step: "1", value: Math.round(tier.percentAdjust * 100),
+        oninput: (e) => { tier.percentAdjust = Number(e.target.value) / 100; },
+      })),
+      el("div", {}, el("label", {}, "Flat (¢)"), el("input", {
+        type: "number", value: tier.flatAdjustCents,
+        oninput: (e) => { tier.flatAdjustCents = Number(e.target.value) || 0; },
+      })),
+      el("div", {}, el("label", {}, `States (${tier.states.length})`), el("input", {
+        value: tier.states.join(", "), style: "width:100%;min-width:320px",
+        placeholder: "NY, PA, OH",
+        // Re-render on change, not on every keystroke: normalising mid-word
+        // would fight the person typing.
+        oninput: (e) => { tier.states = parseStates(e.target.value); },
+        onchange: () => render(),
+      })),
+      el("div", {}, el("label", {}, "\u00a0"), el("button", {
+        className: "act tiny danger",
+        onclick: () => { tiers.splice(index, 1); render(); },
+      }, "Remove")),
+    ));
+    block.append(el("p", { className: "hint", style: "margin:6px 0 0" },
+      `Charges ${(100 * (1 + tier.percentAdjust)).toFixed(0)}% of the UPS published rate` +
+      (tier.flatAdjustCents ? ` plus ${money(tier.flatAdjustCents)}` : "") + "."));
+    card.append(block);
+  });
+
+  if (uncovered.length > 0) {
+    card.append(el("p", { className: "hint" },
+      `No tier covers: ${uncovered.join(", ")} — these use the Services tab adjust %.`));
+  }
+
+  const msg = el("span", { id: "tierMsg" });
+  card.append(el("div", { className: "bar" },
+    el("button", {
+      className: "act", onclick: () => {
+        tiers.push({ id: 0, name: "", percentAdjust: 0, flatAdjustCents: 0, states: [] });
+        render();
+      },
+    }, "Add tier"),
+    el("button", {
+      className: "act primary", onclick: async () => {
+        try {
+          const saved = await api("/pricing-tiers", {
+            method: "PUT", body: JSON.stringify(tiers),
+          });
+          config.pricingTiers = saved.pricingTiers;
+          render();
+          status($("tierMsg"), "Saved");
+        } catch (e) { status($("tierMsg"), e.message, false); }
+      },
+    }, "Save tiers"),
+    msg,
+  ));
+
+  return card;
 }
 
 // --- Test Rate --------------------------------------------------------------
@@ -926,7 +1069,12 @@ function testOutput(result) {
   }
   rt.append(rb);
   rates.append(el("div", { className: "scroll" }, rt));
-  rates.append(el("p", { className: "hint" }, `Quoted in ${result.durationMs} ms.`));
+  rates.append(el("p", { className: "hint" }, result.appliedTier
+    ? `Priced with the "${result.appliedTier.name}" tier `
+      + `(${(100 * (1 + result.appliedTier.percentAdjust)).toFixed(0)}% of the UPS rate). `
+      + `Quoted in ${result.durationMs} ms.`
+    : `No tier covers this state — priced with the service adjust %. `
+      + `Quoted in ${result.durationMs} ms.`));
   wrap.append(rates);
   return wrap;
 }
@@ -951,6 +1099,7 @@ function renderLogs() {
     card.append(el("div", { className: "row" },
       el("strong", {}, when),
       el("span", { className: "status" }, `${entry.durationMs} ms`),
+      entry.tierName ? el("span", { className: "status" }, `tier: ${entry.tierName}`) : null,
       entry.error ? el("span", { className: "status bad" }, entry.error) : null));
 
     const boxes = entry.packing?.boxes ?? [];

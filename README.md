@@ -77,6 +77,30 @@ price = UPS_total x (1 + percentAdjust) + flatAdjust   (floored at minPrice)
 Tune `percentAdjust` on the **Services** tab. The **Test Rate** tab shows the UPS
 base price next to the final price and the delta, which is how you calibrate.
 
+### Zone pricing tiers
+
+One adjustment per service cannot fit the whole country: the gap between the UPS
+published rate and what Shopify Shipping bills widens with distance, so a figure
+calibrated on a cross-country shipment undercharges on a local one.
+
+**Pricing tiers** on the **Settings** tab split destinations into bands by state.
+A tier supplies `percentAdjust` and `flatAdjust` for every destination in its
+states, in place of the service's own:
+
+| Tier | Charges | States |
+|---|---|---|
+| Near | 56% of the UPS rate | NY PA OH NJ DE MD DC CT MA VA WV MI |
+| Mid  | 51% | VT NH ME RI NC SC KY IN TN IL WI |
+| Far  | 48% | AL AZ AR CA CO FL GA ID IA KS LA MN MS MO MT NE NV NM ND OK OR SD TX UT WA WY |
+
+`minPrice` and the handling fee are unaffected — a tier changes the slope of the
+price and nothing else. A state in no tier (AK, HI, and anything outside the US)
+falls back to the **Services** tab figure. A state can belong to at most one
+tier, which the schema enforces as well as the editor.
+
+Which tier priced a quote is recorded on every row of the rate log and shown on
+the **Test Rate** screen, so calibration stays per tier.
+
 ## Setup
 
 **Full step-by-step, including go-live and troubleshooting: [docs/SETUP.md](docs/SETUP.md).**

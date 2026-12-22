@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyPricing } from "./quote.js";
-import type { ServiceConfig, Settings } from "../config/repo.js";
+import type { PricingTier, ServiceConfig, Settings } from "../config/repo.js";
 import type { UpsRate } from "../ups/rating.js";
 
 const SETTINGS: Settings = {
@@ -42,6 +42,18 @@ function service(overrides: Partial<ServiceConfig> = {}): ServiceConfig {
     percentAdjust: 0,
     flatAdjustCents: 0,
     minPriceCents: 0,
+    ...overrides,
+  };
+}
+
+function tier(overrides: Partial<PricingTier> = {}): PricingTier {
+  return {
+    id: 1,
+    name: "Near",
+    percentAdjust: -0.44,
+    flatAdjustCents: 0,
+    sortOrder: 0,
+    states: ["NY"],
     ...overrides,
   };
 }
@@ -142,4 +154,157 @@ describe("applyPricing", () => {
     expect(rates[0]!.min_delivery_date).toBeUndefined();
     expect(rates[0]!.description).toBeUndefined();
   });
+});
+
+describe("applyPricing: destination tiers", () => {
+  it("uses the tier's percentage in place of the service's", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service({ percentAdjust: -0.44 })],
+      SETTINGS,
+      "USD",
+      tier({ name: "Far", percentAdjust: -0.52 }),
+    );
+    // 10000 * 0.48, not * 0.56.
+    expect(rates[0]!.total_price).toBe("4800");
+  });
+
+  it("uses the tier's flat add-on in place of the service's", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service({ percentAdjust: -0.5, flatAdjustCents: 999 })],
+      SETTINGS,
+      "USD",
+      tier({ percentAdjust: -0.5, flatAdjustCents: 250 }),
+    );
+    expect(rates[0]!.total_price).toBe("5250");
+  });
+
+  it("replaces a service flat add-on with the tier's zero rather than keeping it", () => {
+    // The tier is the whole adjustment or none of it. Falling back to the
+    // service's flat for a tier that sets none would silently stack the two.
+    const rates = applyPricing(
+      UPS_RATES,
+      [service({ percentAdjust: -0.5, flatAdjustCents: 1000 })],
+      SETTINGS,
+      "USD",
+      tier({ percentAdjust: -0.5, flatAdjustCents: 0 }),
+    );
+    expect(rates[0]!.total_price).toBe("5000");
+  });
+
+  it("still floors at the service minimum and still adds handling", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service({ percentAdjust: -0.1, minPriceCents: 9000 })],
+      { ...SETTINGS, handlingFeeCents: 500 },
+      "USD",
+      tier({ percentAdjust: -0.52 }),
+    );
+    // max(10000 * 0.48, 9000) + 500
+    expect(rates[0]!.total_price).toBe("9500");
+  });
+
+  it("falls back to the service adjustment when no tier covers the state", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service({ percentAdjust: -0.44, flatAdjustCents: 150 })],
+      SETTINGS,
+      "USD",
+      null,
+    );
+    expect(rates[0]!.total_price).toBe("5750");
+  });
+
+  it("prices identically whether the tier argument is null or omitted", () => {
+    const configured = [service({ percentAdjust: -0.44 })];
+    expect(applyPricing(UPS_RATES, configured, SETTINGS, "USD")).toEqual(
+      applyPricing(UPS_RATES, configured, SETTINGS, "USD", null),
+    );
+  });
+
+  it("applies the tier to every priced service, not just Ground", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [
+        service({ upsServiceCode: "03", displayName: "Ground", sortOrder: 0 }),
+        service({ upsServiceCode: "02", displayName: "2nd Day", sortOrder: 1 }),
+      ],
+      SETTINGS,
+      "USD",
+      tier({ percentAdjust: -0.5 }),
+    );
+    expect(rates.map((r) => r.total_price)).toEqual(["5000", "10000"]);
+  });
+
+  it("does not touch the service name or description shown at checkout", () => {
+    const [withTier] = applyPricing(
+      UPS_RATES,
+      [service({ displayName: "UPS Calculated (Shipping Calc)" })],
+      SETTINGS,
+      "USD",
+      tier({ name: "Far", percentAdjust: -0.52 }),
+    );
+    expect(withTier!.service_name).toBe("UPS Calculated (Shipping Calc)");
+    expect(withTier!.service_code).toBe("UPS_03");
+    expect(withTier!.description).toBe("4 business days in transit");
+    expect(withTier!.min_delivery_date).toBe("2026-02-12 00:00:00 -0000");
+  });
+
+  it("never emits a negative price under a tier either", () => {
+    const rates = applyPricing(
+      UPS_RATES,
+      [service()],
+      SETTINGS,
+      "USD",
+      tier({ percentAdjust: -2 }),
+    );
+    expect(rates[0]!.total_price).toBe("0");
+  });
+});
+
+/**
+ * Checkout prices for the shipments used to sign this off, against real UPS
+ * published rates quoted in December 2026. `upsTotal` is the published rate the
+ * app saw; `expected` is what the customer should be charged.
+ *
+ * These pin the arithmetic to the shipments it was agreed on, so a later change
+ * to the formula cannot quietly move a real price.
+ */
+describe("applyPricing: December 2026 reference shipments", () => {
+  const TIERS = {
+    Near: tier({ id: 1, name: "Near", percentAdjust: -0.44 }),
+    Mid: tier({ id: 2, name: "Mid", percentAdjust: -0.49 }),
+    Far: tier({ id: 3, name: "Far", percentAdjust: -0.52 }),
+  };
+
+  const CASES: Array<{
+    cart: string;
+    to: string;
+    tier: keyof typeof TIERS;
+    upsTotal: number;
+    expected: string;
+  }> = [
+    { cart: "1x Amur Cherry", to: "Albany NY 12211", tier: "Near", upsTotal: 109.62, expected: "6139" },
+    { cart: "1x Amur Cherry", to: "Raleigh NC 27601", tier: "Mid", upsTotal: 124.29, expected: "6339" },
+    { cart: "1x Amur Cherry", to: "Dallas TX 75201", tier: "Far", upsTotal: 173.90, expected: "8347" },
+    { cart: "1x Amur Cherry", to: "Stockton CA 95210", tier: "Far", upsTotal: 219.88, expected: "10554" },
+    { cart: "4x Eastern Redbud", to: "Albany NY 12211", tier: "Near", upsTotal: 26.86, expected: "1504" },
+    { cart: "4x Eastern Redbud", to: "Salt Lake City UT 84111", tier: "Far", upsTotal: 65.71, expected: "3154" },
+  ];
+
+  for (const testCase of CASES) {
+    it(`${testCase.cart} to ${testCase.to} (${testCase.tier})`, () => {
+      const rates = applyPricing(
+        [{ serviceCode: "03", serviceName: "UPS Ground", totalCharges: testCase.upsTotal, currency: "USD" }],
+        // Production has Ground enabled with the no-tier fallback adjustment,
+        // and no floor or handling fee.
+        [service({ percentAdjust: -0.44 })],
+        SETTINGS,
+        "USD",
+        TIERS[testCase.tier],
+      );
+      expect(rates[0]!.total_price).toBe(testCase.expected);
+    });
+  }
 });

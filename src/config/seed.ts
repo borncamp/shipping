@@ -42,6 +42,43 @@ export const DEFAULT_SHIPPING_TAGS = [
   "plug",
 ];
 
+/**
+ * Starting pricing tiers: how much of the UPS published rate a customer pays,
+ * by how far the parcel travels. Mirrors migration 0006 for fresh installs.
+ *
+ * Alaska, Hawaii and every non-US destination are deliberately absent -- they
+ * fall through to the service's own percent_adjust rather than being bundled
+ * into a band calibrated on contiguous-US ground freight.
+ */
+export const DEFAULT_PRICING_TIERS: Array<{
+  name: string;
+  percentAdjust: number;
+  flatAdjustCents: number;
+  states: string[];
+}> = [
+  {
+    name: "Near",
+    percentAdjust: -0.44,
+    flatAdjustCents: 0,
+    states: ["NY", "PA", "OH", "NJ", "DE", "MD", "DC", "CT", "MA", "VA", "WV", "MI"],
+  },
+  {
+    name: "Mid",
+    percentAdjust: -0.49,
+    flatAdjustCents: 0,
+    states: ["VT", "NH", "ME", "RI", "NC", "SC", "KY", "IN", "TN", "IL", "WI"],
+  },
+  {
+    name: "Far",
+    percentAdjust: -0.52,
+    flatAdjustCents: 0,
+    states: [
+      "AL", "AZ", "AR", "CA", "CO", "FL", "GA", "ID", "IA", "KS", "LA", "MN", "MS",
+      "MO", "MT", "NE", "NV", "NM", "ND", "OK", "OR", "SD", "TX", "UT", "WA", "WY",
+    ],
+  },
+];
+
 export async function ensureShop(
   db: D1Database,
   shopDomain: string,
@@ -94,6 +131,40 @@ export async function seedDefaults(db: D1Database, shopId: number): Promise<void
       .bind(shopId, code, upsServiceName(code), index),
   );
   await db.batch(services);
+
+  await db.batch(
+    DEFAULT_PRICING_TIERS.map((tier, index) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO pricing_tiers
+             (shop_id, name, percent_adjust, flat_adjust_cents, sort_order)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(shopId, tier.name, tier.percentAdjust, tier.flatAdjustCents, index),
+    ),
+  );
+
+  // Read the ids back rather than assuming them: OR IGNORE means an existing
+  // tier keeps the id it already had.
+  const { results: tierRows } = await db
+    .prepare(`SELECT id, name FROM pricing_tiers WHERE shop_id = ?`)
+    .bind(shopId)
+    .all<{ id: number; name: string }>();
+  const tierIdByName = new Map(tierRows.map((row) => [row.name, row.id]));
+
+  const stateInserts = DEFAULT_PRICING_TIERS.flatMap((tier) => {
+    const tierId = tierIdByName.get(tier.name);
+    if (tierId === undefined) return [];
+    return tier.states.map((state) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO pricing_tier_states (shop_id, state_code, tier_id)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(shopId, state, tierId),
+    );
+  });
+  if (stateInserts.length > 0) await db.batch(stateInserts);
 
   const boxCount = await db
     .prepare(`SELECT COUNT(*) AS n FROM boxes WHERE shop_id = ?`)

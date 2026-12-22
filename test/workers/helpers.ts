@@ -14,31 +14,63 @@ const MIGRATIONS = Object.entries(
   }) as Record<string, string>,
 ).sort(([a], [b]) => a.localeCompare(b));
 
-/** Apply the real migrations to the test database, in order. */
-export async function applySchema(): Promise<void> {
-  for (const [, sql] of MIGRATIONS) {
-    const statements = sql
-      .split("\n")
-      .map((line) => line.replace(/--.*$/, ""))
-      .join("\n")
-      .split(";")
-      .map((s) => s.trim())
-      .filter(Boolean);
+/** The migration filenames, in order. */
+export function migrationNames(): string[] {
+  return MIGRATIONS.map(([path]) => path.replace(/^.*\//, ""));
+}
 
-    for (const statement of statements) {
-      await env.DB.prepare(statement).run();
-    }
+/**
+ * Apply one migration by filename. Lets a test replay an UPGRADE rather than a
+ * fresh install: the seed in a migration only does anything when rows already
+ * exist, which `applySchema` on an empty database can never exercise.
+ */
+export async function applyMigration(name: string): Promise<void> {
+  const entry = MIGRATIONS.find(([path]) => path.endsWith(name));
+  if (!entry) throw new Error(`No such migration: ${name}`);
+  await runStatements(entry[1]);
+}
+
+/** Apply the real migrations to the test database, in order. */
+export async function applySchema(only?: (name: string) => boolean): Promise<void> {
+  for (const [path, sql] of MIGRATIONS) {
+    if (only && !only(path.replace(/^.*\//, ""))) continue;
+    await runStatements(sql);
   }
 }
 
-export async function resetDatabase(): Promise<void> {
+async function runStatements(sql: string): Promise<void> {
+  const statements = sql
+    .split("\n")
+    .map((line) => line.replace(/--.*$/, ""))
+    .join("\n")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const statement of statements) {
+    await env.DB.prepare(statement).run();
+  }
+}
+
+/**
+ * Drop every table, children before parents.
+ *
+ * Reverse creation order, because dropping a parent first leaves the child's
+ * foreign key pointing at a table that no longer exists and SQLite refuses the
+ * child's drop with "no such table".
+ */
+export async function dropAllTables(): Promise<void> {
   const { results } = await env.DB.prepare(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`,
   ).all<{ name: string }>();
 
-  for (const { name } of results) {
+  for (const { name } of results.reverse()) {
     await env.DB.prepare(`DROP TABLE IF EXISTS "${name}"`).run();
   }
+}
+
+export async function resetDatabase(): Promise<void> {
+  await dropAllTables();
   await applySchema();
 }
 

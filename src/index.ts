@@ -2,7 +2,13 @@ import { Hono } from "hono";
 import { adminApi } from "./admin/api.js";
 import { quoteShipment } from "./carrier/quote.js";
 import { testKeywordMatches } from "./carrier/test-mode.js";
-import { getBoxes, getServices, getSettings, getShopByToken } from "./config/repo.js";
+import {
+  getBoxes,
+  getPricingTiers,
+  getServices,
+  getSettings,
+  getShopByToken,
+} from "./config/repo.js";
 import type { Env } from "./env.js";
 import { adminClientFor } from "./shopify/auth.js";
 import { deleteTags, writeTags } from "./shopify/tags.js";
@@ -34,10 +40,13 @@ app.post("/carrier/rate/:token", async (c) => {
   }
 
   try {
-    const [boxes, services, settings] = await Promise.all([
+    // One extra concurrent query, so tiers cost no wall-clock time on the
+    // callback's critical path.
+    const [boxes, services, settings, tiers] = await Promise.all([
       getBoxes(c.env.DB, shop.id),
       getServices(c.env.DB, shop.id),
       getSettings(c.env.DB, shop.id),
+      getPricingTiers(c.env.DB, shop.id),
     ]);
 
     // Decide whether this shopper may see our rates at all, before doing any
@@ -70,6 +79,7 @@ app.post("/carrier/rate/:token", async (c) => {
         settings,
         boxes,
         services,
+        tiers,
         // Only needed on a tag cache miss, and the token is itself cached, so
         // this is normally free. A failure here is non-fatal: quoteShipment
         // degrades to the unmatched-tag path rather than dropping the request.
@@ -155,8 +165,8 @@ async function logRate(
     .prepare(
       `INSERT INTO rate_log
          (shop_id, request_json, packing_json, ups_summary_json, rates_json,
-          duration_ms, error)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          duration_ms, error, tier_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       shopId,
@@ -166,6 +176,7 @@ async function logRate(
       JSON.stringify(result.rates),
       durationMs,
       result.error ?? null,
+      result.appliedTier?.name ?? null,
     )
     .run()
     .catch(() => undefined);

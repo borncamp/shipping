@@ -1,3 +1,4 @@
+import { normalizeStateCode } from "../carrier/tiers.js";
 import type { BoxSpec, Loadout } from "../packing/types.js";
 import { parseUpsEnv, type UpsEnv } from "../ups/hosts.js";
 
@@ -53,6 +54,22 @@ export interface ServiceConfig {
   percentAdjust: number;
   flatAdjustCents: number;
   minPriceCents: number;
+}
+
+/**
+ * A destination-based pricing band. A tier overrides the service's
+ * `percentAdjust` and `flatAdjustCents`; `minPriceCents` and the handling fee
+ * still come from `ServiceConfig` and `Settings`, so a tier changes the slope of
+ * the price and nothing else.
+ */
+export interface PricingTier {
+  id: number;
+  name: string;
+  percentAdjust: number;
+  flatAdjustCents: number;
+  sortOrder: number;
+  /** Two-letter destination state codes, uppercase. */
+  states: string[];
 }
 
 export async function getShopByToken(db: D1Database, token: string): Promise<Shop | null> {
@@ -224,6 +241,112 @@ export async function getServices(db: D1Database, shopId: number): Promise<Servi
     flatAdjustCents: row.flat_adjust_cents,
     minPriceCents: row.min_price_cents,
   }));
+}
+
+/**
+ * Tiers with their state lists, in one query.
+ *
+ * Deliberately not cached: the carrier callback already loads boxes, services
+ * and settings concurrently, so this rides along in the same `Promise.all` and
+ * costs no wall-clock time. A cache here would buy nothing and would need
+ * invalidating from the admin editor, which the in-isolate memo cannot do
+ * across isolates anyway.
+ *
+ * The LEFT JOIN keeps a tier with no states yet, which is what a half-finished
+ * tier in the editor looks like.
+ */
+export async function getPricingTiers(
+  db: D1Database,
+  shopId: number,
+): Promise<PricingTier[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, t.name, t.percent_adjust, t.flat_adjust_cents, t.sort_order,
+              s.state_code
+       FROM pricing_tiers t
+       LEFT JOIN pricing_tier_states s
+         ON s.tier_id = t.id AND s.shop_id = t.shop_id
+       WHERE t.shop_id = ?
+       ORDER BY t.sort_order, t.id, s.state_code`,
+    )
+    .bind(shopId)
+    .all<Record<string, any>>();
+
+  const byId = new Map<number, PricingTier>();
+  const order: number[] = [];
+
+  for (const row of results) {
+    let tier = byId.get(row.id);
+    if (!tier) {
+      tier = {
+        id: row.id,
+        name: row.name,
+        percentAdjust: row.percent_adjust,
+        flatAdjustCents: row.flat_adjust_cents,
+        sortOrder: row.sort_order,
+        states: [],
+      };
+      byId.set(row.id, tier);
+      order.push(row.id);
+    }
+    if (row.state_code) tier.states.push(row.state_code);
+  }
+
+  return order.map((id) => byId.get(id)!);
+}
+
+export interface PricingTierInput {
+  name: string;
+  percentAdjust: number;
+  flatAdjustCents: number;
+  states: string[];
+}
+
+/**
+ * Replace the whole tier table, the way boxes and services are saved. Diffing a
+ * handful of rows the editor already sends in full would only invent ways to
+ * leave orphaned state rows behind.
+ *
+ * Expects already-validated input -- see `validatePricingTiers`.
+ */
+export async function setPricingTiers(
+  db: D1Database,
+  shopId: number,
+  tiers: PricingTierInput[],
+): Promise<void> {
+  await db.prepare(`DELETE FROM pricing_tier_states WHERE shop_id = ?`).bind(shopId).run();
+  await db.prepare(`DELETE FROM pricing_tiers WHERE shop_id = ?`).bind(shopId).run();
+
+  for (const [index, tier] of tiers.entries()) {
+    const row = await db
+      .prepare(
+        `INSERT INTO pricing_tiers
+           (shop_id, name, percent_adjust, flat_adjust_cents, sort_order)
+         VALUES (?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .bind(
+        shopId,
+        tier.name.trim(),
+        Number(tier.percentAdjust) || 0,
+        Math.round(Number(tier.flatAdjustCents) || 0),
+        index,
+      )
+      .first<{ id: number }>();
+
+    const states = [...new Set(tier.states.map(normalizeStateCode).filter(Boolean))];
+    if (states.length === 0) continue;
+
+    await db.batch(
+      states.map((state) =>
+        db
+          .prepare(
+            `INSERT INTO pricing_tier_states (shop_id, state_code, tier_id)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(shopId, state, row!.id),
+      ),
+    );
+  }
 }
 
 /**

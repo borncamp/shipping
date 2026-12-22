@@ -26,7 +26,8 @@ src/packing/invariants.test.ts    randomised property checks
 src/packing/performance.test.ts   latency ceilings
 src/ups/rating.test.ts            request building, response parsing
 src/ups/hosts.test.ts             CIE vs production selection
-src/carrier/pricing.test.ts       the calibration formula
+src/carrier/pricing.test.ts       the calibration formula, incl. zone tiers
+src/carrier/tiers.test.ts         state -> tier lookup and tier validation
 src/admin/auth.test.ts            session signing, expiry, cookies
 src/shopify/admin.test.ts         GraphQL client error handling
 src/shopify/webhooks.test.ts      HMAC verification
@@ -41,6 +42,7 @@ test/workers/repo.test.ts         config round-trips
 test/workers/tags.test.ts         tag cache and live-lookup fallback
 test/workers/cache.test.ts        TTL cache
 test/workers/coverage.test.ts     coverage report + shipping-tag vocabulary
+test/workers/pricing-tiers.test.ts zone tiers end to end, incl. the 0006 upgrade
 test/workers/shopify-auth.test.ts client credentials grant, token caching
 test/workers/helpers.ts           schema reset, seeding, payload builders
 test/workers/fetch-stub.ts        per-test control of outbound HTTP
@@ -68,7 +70,10 @@ paging.
 
 **The money.** Pricing tests pin the calibration formula in the exact order it is
 applied (percent → flat → floor → handling). Getting that order wrong is silent
-and shows up only as slightly wrong prices.
+and shows up only as slightly wrong prices. `pricing.test.ts` also pins the six
+reference shipments the zone tiers were signed off against, with the real UPS
+published rates quoted in December 2026, so a change to the formula cannot
+quietly move a price someone has already agreed to.
 
 **The failure modes.** UPS timing out, UPS erroring, OAuth failing, the tag
 lookup failing, the rate log write failing — each has a test asserting the
