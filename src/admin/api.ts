@@ -3,6 +3,10 @@ import { loadQuoteConfig, loadQuoteDeps } from "../carrier/deps.js";
 import { quoteShipment } from "../carrier/quote.js";
 import { buildSyntheticRequest, type SyntheticAddress } from "../carrier/synthetic.js";
 import {
+  DEFAULT_MIXED_DISPLAY_NAME,
+  DEFAULT_ALLOWED_SHIPPING_STATES,
+  DEFAULT_PLUG_DISPLAY_NAME,
+  DEFAULT_PLUG_TAG,
   DEFAULT_RATE_DESCRIPTION,
   getActiveProducts,
   getBoxes,
@@ -17,7 +21,7 @@ import {
   tagPrecedence,
   type PricingTierInput,
 } from "../config/repo.js";
-import { validatePricingTiers } from "../carrier/tiers.js";
+import { normalizeStateCode, validatePricingTiers } from "../carrier/tiers.js";
 import { matchTag } from "../shopify/tags.js";
 import { ensureShop } from "../config/seed.js";
 import type { Env } from "../env.js";
@@ -280,7 +284,10 @@ adminApi.put("/settings", async (c) => {
        origin_json = ?, residential_default = ?, customer_classification = ?,
        ups_env = ?, handling_fee_cents = ?, fallback_mode = ?,
        fallback_cents_per_box = ?, unmatched_tag_behavior = ?,
-       rate_mode = ?, test_mode_keyword = ?, rate_description = ?
+       rate_mode = ?, test_mode_keyword = ?, rate_description = ?,
+       plug_flat_rate_cents = ?, plug_free_threshold_cents = ?, plug_tag = ?,
+       plug_display_name = ?, mixed_display_name = ?,
+       state_restriction_enabled = ?, allowed_shipping_states_json = ?
      WHERE shop_id = ?`,
   )
     .bind(
@@ -303,6 +310,15 @@ adminApi.put("/settings", async (c) => {
       // A blank description would leave the rate with no explanatory line at
       // all, which is how the transit estimate came to be filling that space.
       String(body.rateDescription ?? "").trim() || DEFAULT_RATE_DESCRIPTION,
+      Math.max(0, Math.round(Number(body.plugFlatRateCents) || 0)),
+      Math.max(0, Math.round(Number(body.plugFreeThresholdCents) || 0)),
+      // A blank plug tag would match nothing and silently send plugs back
+      // through the box packer, so it falls back rather than storing empty.
+      String(body.plugTag ?? "").trim() || DEFAULT_PLUG_TAG,
+      String(body.plugDisplayName ?? "").trim() || DEFAULT_PLUG_DISPLAY_NAME,
+      String(body.mixedDisplayName ?? "").trim() || DEFAULT_MIXED_DISPLAY_NAME,
+      body.stateRestrictionEnabled ? 1 : 0,
+      JSON.stringify(normalizeStateList(body.allowedShippingStates)),
       shopId,
     )
     .run();
@@ -549,6 +565,21 @@ function describe(items: Record<string, number>): string {
   return Object.entries(items)
     .map(([tag, qty]) => `${qty} x ${tag}`)
     .join(" + ");
+}
+
+/**
+ * Clean a submitted state list: normalised, deduped, two-letter codes only.
+ *
+ * An unparseable or empty list falls back to the default rather than storing
+ * nothing -- an empty allow-list with the restriction ON would close the store
+ * to every state, which is a worse failure than ignoring a bad edit.
+ */
+function normalizeStateList(value: unknown): string[] {
+  if (!Array.isArray(value)) return DEFAULT_ALLOWED_SHIPPING_STATES;
+  const cleaned = [
+    ...new Set(value.map(normalizeStateCode).filter((code) => /^[A-Z]{2}$/.test(code))),
+  ];
+  return cleaned.length > 0 ? cleaned : DEFAULT_ALLOWED_SHIPPING_STATES;
 }
 
 function parse(value: unknown): unknown {

@@ -1,21 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { applyPricing } from "./quote.js";
 import type { PricingTier, ServiceConfig, Settings } from "../config/repo.js";
+import { TEST_SETTINGS } from "./test-settings.js";
 import type { UpsRate } from "../ups/rating.js";
 
-const SETTINGS: Settings = {
-  origin: {},
-  residentialDefault: true,
-  customerClassification: "01",
-  upsEnv: "cie",
-  handlingFeeCents: 0,
-  fallbackMode: "flat_per_box",
-  fallbackCentsPerBox: 2500,
-  unmatchedTagBehavior: "own_box",
-  rateMode: "live" as const,
-  testModeKeyword: "Biggles McGoo",
-  rateDescription: "Tracking number provided",
-};
+const SETTINGS: Settings = { ...TEST_SETTINGS, fallbackCentsPerBox: 2500 };
 
 const UPS_RATES: UpsRate[] = [
   {

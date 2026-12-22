@@ -44,9 +44,50 @@ export interface Settings {
    * shopper nothing useful and reads as a delivery promise.
    */
   rateDescription: string;
+
+  /**
+   * Plugs are priced by a flat, price-based rule instead of box packing.
+   *
+   * They are light seedlings in trays, so a UPS published rate for a box they
+   * do not really travel in was always a poor proxy. Items carrying `plugTag`
+   * are removed from the packing input and never reach UPS; the charge is
+   * `plugFlatRateCents` below `plugFreeThresholdCents` of plug merchandise and
+   * zero at or above it. Tiers, percentAdjust, flatAdjust, minPrice and the
+   * handling fee all leave it alone -- there is no published rate for them to
+   * adjust.
+   */
+  plugFlatRateCents: number;
+  plugFreeThresholdCents: number;
+  plugTag: string;
+  /** Rate name for a plug-only cart. */
+  plugDisplayName: string;
+  /** Rate name when a cart holds both plugs and woody stock. */
+  mixedDisplayName: string;
+  /**
+   * Seasonal shipping restriction, shop-wide.
+   *
+   * Past a point in the year the store stops shipping to the far west and the
+   * deep south entirely. The limit is transit time and heat, not what is in the
+   * box -- a tree in a 72-inch carton spends the same days in a truck as a tray
+   * of plugs -- so this gates EVERY cart. With it on, a destination outside
+   * `allowedShippingStates` gets no rates at all, whatever it contains.
+   */
+  stateRestrictionEnabled: boolean;
+  allowedShippingStates: string[];
 }
 
 export const DEFAULT_RATE_DESCRIPTION = "Tracking number provided";
+export const DEFAULT_PLUG_TAG = "plug";
+export const DEFAULT_PLUG_DISPLAY_NAME = "First Week of May - UPS";
+export const DEFAULT_MIXED_DISPLAY_NAME =
+  "Trees & shrubs: first full week of April / Plugs: first week of May - UPS";
+
+/** The in-season shipping footprint, used while the seasonal restriction is on. */
+export const DEFAULT_ALLOWED_SHIPPING_STATES = [
+  "CT", "DE", "DC", "FL", "GA", "IL", "IN", "IA", "KY", "LA", "ME", "MD", "MA",
+  "MI", "MN", "MO", "NH", "NJ", "NM", "NY", "NC", "OH", "PA", "RI", "SC", "SD",
+  "TN", "VT", "VA", "WV", "WI",
+];
 
 export type RateMode = "disabled" | "test" | "live";
 
@@ -155,6 +196,14 @@ export async function getSettings(db: D1Database, shopId: number): Promise<Setti
     rateMode: parseRateMode(row?.rate_mode),
     testModeKeyword: row?.test_mode_keyword ?? "Biggles McGoo",
     rateDescription: row?.rate_description ?? DEFAULT_RATE_DESCRIPTION,
+    plugFlatRateCents: row?.plug_flat_rate_cents ?? 1400,
+    plugFreeThresholdCents: row?.plug_free_threshold_cents ?? 4900,
+    plugTag: row?.plug_tag ?? DEFAULT_PLUG_TAG,
+    plugDisplayName: row?.plug_display_name ?? DEFAULT_PLUG_DISPLAY_NAME,
+    mixedDisplayName: row?.mixed_display_name ?? DEFAULT_MIXED_DISPLAY_NAME,
+    stateRestrictionEnabled: (row?.state_restriction_enabled ?? 0) === 1,
+    allowedShippingStates:
+      safeJson(row?.allowed_shipping_states_json) ?? DEFAULT_ALLOWED_SHIPPING_STATES,
   };
 }
 

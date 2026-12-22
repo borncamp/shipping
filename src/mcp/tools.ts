@@ -68,6 +68,11 @@ export function buildTools(env: Env, resolveShop: ResolveShop): ToolDefinition[]
         "product needed) OR a `productId` (uses that Shopify product's real tags). " +
         "Note product tags live in SHOPIFY, not in this app: to change which box a " +
         "product ships in, retag it with the Shopify connector. " +
+        "Plug-tagged items are priced by a flat rule instead: they skip packing and UPS, " +
+        "and the result reports their subtotal, threshold and charge under `plugs`, " +
+        "separately from the box and UPS figures. Separately again, a SHOP-WIDE seasonal " +
+        "state restriction can withhold rates for any cart whatever it contains; when it " +
+        "fires, no rates come back and the reason is in `stateBlocked`. " +
         `At most ${MAX_DESTINATIONS} destinations per call, since each is a real ` +
         "UPS API request. Changes nothing. " +
         MONEY_NOTE,
@@ -98,7 +103,15 @@ export function buildTools(env: Env, resolveShop: ResolveShop): ToolDefinition[]
                     "Weight of ONE unit in pounds. Large boxes are usually " +
                     "dimensional-weight bound, so small changes here may not move the price.",
                 },
-                priceCents: { type: "integer", minimum: 0 },
+                priceCents: {
+                  type: "integer",
+                  minimum: 0,
+                  description:
+                    "Unit price in cents. Ignored for trees and shrubs, whose price does " +
+                    "not affect shipping — but REQUIRED for plug lines, because the plug " +
+                    "charge is decided by plug merchandise value. Omitting it on a plug " +
+                    "line reports a zero subtotal and therefore the flat rate.",
+                },
               },
               required: ["quantity", "weightLb"],
             },
@@ -178,6 +191,31 @@ async function getConfig(env: Env, shop: QuoteShop) {
     })),
     pricingTiers: config.tiers,
     statesWithNoTier: statesWithNoTier(config.tiers),
+    // Restated rather than left as seven loose settings keys: the plug rule is a
+    // separate pricing path, not a tweak to the UPS one.
+    plugPricing: {
+      tag: config.settings.plugTag,
+      flatRateCents: config.settings.plugFlatRateCents,
+      freeThresholdCents: config.settings.plugFreeThresholdCents,
+      displayName: config.settings.plugDisplayName,
+      mixedDisplayName: config.settings.mixedDisplayName,
+
+      howItWorks:
+        `Plug-tagged items skip box packing and UPS entirely. Plug merchandise under ` +
+        `${config.settings.plugFreeThresholdCents} cents is charged a flat ` +
+        `${config.settings.plugFlatRateCents} cents; at or above it, nothing. Only plug ` +
+        `lines count toward the threshold. No tier, minimum price or handling fee applies.`,
+    },
+    // Shop-wide and seasonal: nothing to do with what is in the cart.
+    shippingRestriction: {
+      enabled: config.settings.stateRestrictionEnabled,
+      allowedStates: config.settings.allowedShippingStates,
+      howItWorks: config.settings.stateRestrictionEnabled
+        ? "ON: any cart to a state outside allowedStates gets NO rates at all, whatever " +
+          "it contains — trees and shrubs included. The limit is transit time and heat."
+        : "OFF: the store ships anywhere a pricing tier covers. Turned on later in the " +
+          "season, it withholds rates entirely for states outside allowedStates.",
+    },
     boxes: config.boxes.map((box) => ({
       name: box.name,
       lengthIn: box.lengthIn,
@@ -194,6 +232,8 @@ async function getConfig(env: Env, shop: QuoteShop) {
         "minPriceCents and the handling fee always come from the service and settings.",
       "A state in no tier falls back to the service's own percentAdjust.",
       "Product tags live in Shopify; this app caches them via webhook.",
+      "Plugs are priced by a flat rule, not by UPS. See plugPricing.",
+      "The seasonal shipping restriction applies to EVERY cart, not just plugs. See shippingRestriction.",
       "This connector is read-only. Change prices in the admin UI at /admin/.",
     ],
   };
@@ -247,6 +287,19 @@ async function quoteTool(env: Env, shop: QuoteShop, args: Record<string, unknown
       tierApplied: result.appliedTier?.name ?? null,
       tierPercentAdjust: result.appliedTier?.percentAdjust ?? null,
       upsPublishedRate: upsGround ? upsGround.totalCharges : null,
+      // Kept apart from the UPS figures above on purpose: none of the packing,
+      // tier or UPS numbers feed into this, and conflating them would suggest
+      // the plug charge is derived from a published rate.
+      plugs: result.plug.hasPlugs
+        ? {
+            subtotalCents: result.plug.subtotalCents,
+            freeThresholdCents: result.plug.thresholdCents,
+            freeThresholdMet: result.plug.freeThresholdMet,
+            chargeCents: result.plug.chargeCents,
+            mixedWithWoody: result.plug.hasWoody,
+          }
+        : null,
+      stateBlocked: result.stateBlocked,
       rates: result.rates.map((rate) => ({
         serviceName: rate.service_name,
         serviceCode: rate.service_code,

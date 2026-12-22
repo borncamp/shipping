@@ -17,6 +17,14 @@ import {
   type UpsPackage,
   type UpsRate,
 } from "../ups/rating.js";
+import {
+  isPlugTag,
+  plugCharge as computePlugCharge,
+  precedenceWithPlugTag,
+  splitCartByPlug,
+  type PlugCharge,
+} from "./plugs.js";
+import { stateRestrictionBlock } from "./restrictions.js";
 import { type AppliedTier, findTierForState, toAppliedTier } from "./tiers.js";
 
 const GRAMS_PER_LB = 453.59237;
@@ -62,6 +70,16 @@ export interface QuoteResult {
   fallbackUsed: boolean;
   /** The tier that priced this quote, or null when none covered the state. */
   appliedTier: AppliedTier | null;
+  /**
+   * The flat plug rule's working, reported separately from the UPS/box
+   * breakdown because it is computed separately -- no packing, no UPS, no tier.
+   */
+  plug: PlugCharge & { hasPlugs: boolean; hasWoody: boolean };
+  /**
+   * Why the whole destination was refused, or null. Shop-wide and seasonal:
+   * not about what is in the cart.
+   */
+  stateBlocked: string | null;
   warnings: string[];
   error?: string;
   durationMs: number;
@@ -75,8 +93,28 @@ export async function quoteShipment(
   const warnings: string[] = [];
   const { settings, boxes, services } = deps;
 
+  // Before anything else, including the tag lookup: past a point in the season
+  // the store ships nowhere outside its allowed states, whatever the cart holds.
+  // A closed destination therefore costs neither a Shopify nor a UPS round trip.
+  const stateBlocked = stateRestrictionBlock(payload.rate.destination.province, settings);
+  if (stateBlocked) {
+    return {
+      rates: [],
+      packing: emptyPacking([]),
+      packages: [],
+      upsRates: [],
+      fallbackUsed: false,
+      appliedTier: null,
+      plug: { ...computePlugCharge([], settings), hasPlugs: false, hasWoody: false },
+      stateBlocked,
+      warnings,
+      error: stateBlocked,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
   const shippableItems = payload.rate.items.filter((item) => item.requires_shipping);
-  const precedence = tagPrecedence(boxes);
+  const precedence = precedenceWithPlugTag(tagPrecedence(boxes), settings.plugTag);
 
   // --- resolve tags ---------------------------------------------------------
   const productIds = shippableItems
@@ -99,14 +137,53 @@ export async function quoteShipment(
     warnings.push(`Tag lookup failed: ${(error as Error).message}`);
   }
 
+  // --- split plugs out of the cart ------------------------------------------
+  // Plugs are priced by the flat rule, so they leave the packing input here and
+  // never reach UPS. Everything below this point sees woody stock only.
+  const tagged = shippableItems.map((item) => ({
+    item,
+    tag: matchTag(tagsByProduct.get(item.product_id === null ? "" : String(item.product_id)) ?? [], precedence),
+  }));
+  const { plugItems, woodyItems } = splitCartByPlug(tagged, settings.plugTag);
+
+  const plug = {
+    ...computePlugCharge(plugItems, settings),
+    hasPlugs: plugItems.length > 0,
+    hasWoody: woodyItems.length > 0,
+  };
+
+  // A plug-only cart short-circuits: no packing, no UPS call, no fallback. The
+  // charge is already known and nothing UPS could say would change it.
+  if (plug.hasPlugs && !plug.hasWoody) {
+    return {
+      rates: [
+        {
+          service_name: settings.plugDisplayName,
+          service_code: "PLUGS",
+          total_price: String(plug.chargeCents),
+          currency: payload.rate.currency,
+          description: settings.rateDescription || undefined,
+        },
+      ],
+      packing: emptyPacking([]),
+      packages: [],
+      upsRates: [],
+      fallbackUsed: false,
+      appliedTier: null,
+      plug,
+      stateBlocked: null,
+      warnings,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
   // --- expand to units ------------------------------------------------------
   const units: CartUnit[] = [];
   const untagged: CartUnit[] = [];
 
-  for (const [index, item] of shippableItems.entries()) {
-    const productId = item.product_id === null ? "" : String(item.product_id);
-    const productTags = tagsByProduct.get(productId) ?? [];
-    const tag = matchTag(productTags, precedence);
+  for (const [index, entry] of tagged.entries()) {
+    const { item, tag } = entry;
+    if (isPlugTag(tag, settings.plugTag)) continue;
     const weightLb = Math.max(0, item.grams) / GRAMS_PER_LB;
 
     for (let n = 0; n < Math.max(0, item.quantity); n++) {
@@ -132,6 +209,8 @@ export async function quoteShipment(
         upsRates: [],
         fallbackUsed: false,
         appliedTier: null,
+        plug,
+        stateBlocked: null,
         warnings,
         error: "Cart contains items with no configured packing tag",
         durationMs: Date.now() - startedAt,
@@ -181,6 +260,8 @@ export async function quoteShipment(
       upsRates: [],
       fallbackUsed: false,
       appliedTier: null,
+      plug,
+      stateBlocked: null,
       warnings,
       error: "Nothing to ship after packing",
       durationMs: Date.now() - startedAt,
@@ -225,13 +306,17 @@ export async function quoteShipment(
   if (error || upsRates.length === 0) {
     const fallback = buildFallbackRates(packages.length, settings, payload.rate.currency);
     return {
-      rates: fallback,
+      // The woody items fell back, but the plug charge is known regardless --
+      // it never depended on UPS, so a UPS outage must not drop it.
+      rates: withPlugCharge(fallback, plug, settings),
       packing,
       packages,
       upsRates: [],
       fallbackUsed: fallback.length > 0,
       // The flat per-box fallback is not a UPS rate, so no tier priced it.
       appliedTier: null,
+      plug,
+      stateBlocked: null,
       warnings,
       error: error ?? "UPS returned no rates",
       durationMs: Date.now() - startedAt,
@@ -244,15 +329,46 @@ export async function quoteShipment(
   const tier = findTierForState(deps.tiers ?? [], payload.rate.destination.province);
 
   return {
-    rates: applyPricing(upsRates, services, settings, payload.rate.currency, tier),
+    rates: withPlugCharge(
+      applyPricing(upsRates, services, settings, payload.rate.currency, tier),
+      plug,
+      settings,
+    ),
     packing,
     packages,
     upsRates,
     fallbackUsed: false,
     appliedTier: toAppliedTier(tier),
+    plug,
+    stateBlocked: null,
     warnings,
     durationMs: Date.now() - startedAt,
   };
+}
+
+/**
+ * Add the plug charge to each woody rate, for a mixed cart.
+ *
+ * Added AFTER `applyPricing` has finished, which is what keeps the plug charge
+ * clear of the tier, percentAdjust, flatAdjust, minPrice floor and handling fee
+ * -- all of those have already been applied to the woody half by the time this
+ * runs, and none of them touch the sum.
+ *
+ * A woody-only cart passes straight through, so nothing about today's behaviour
+ * changes for it, including the rate name.
+ */
+function withPlugCharge(
+  rates: CarrierRate[],
+  plug: { hasPlugs: boolean; chargeCents: number },
+  settings: Settings,
+): CarrierRate[] {
+  if (!plug.hasPlugs) return rates;
+
+  return rates.map((rate) => ({
+    ...rate,
+    service_name: settings.mixedDisplayName,
+    total_price: String(Math.max(0, Number(rate.total_price) + plug.chargeCents)),
+  }));
 }
 
 /**

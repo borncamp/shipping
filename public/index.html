@@ -751,6 +751,72 @@ function renderSettings() {
     "\u201cTracking number provided\u201d."));
   section.append(card5);
 
+  const card6 = el("div", { className: "card" });
+  card6.append(el("label", {}, "Plugs"));
+  card6.append(el("p", { className: "hint" },
+    "Plugs are priced by a flat rule, not by box packing \u2014 they never reach UPS and " +
+    "no pricing tier, minimum or handling fee touches the charge. Under the free " +
+    "threshold of plug merchandise the customer pays the flat rate; at or above it, " +
+    "nothing. Only plug lines count toward the threshold, so $200 of trees alongside " +
+    "$30 of plugs still charges the flat rate."));
+  card6.append(el("div", { className: "row" },
+    field("Flat rate (\u00a2)", el("input", {
+      type: "number", value: s.plugFlatRateCents,
+      oninput: (e) => { s.plugFlatRateCents = Number(e.target.value) || 0; },
+    })),
+    field("Free at or above (\u00a2)", el("input", {
+      type: "number", value: s.plugFreeThresholdCents,
+      oninput: (e) => { s.plugFreeThresholdCents = Number(e.target.value) || 0; },
+    })),
+    field("Plug tag", el("input", {
+      value: s.plugTag ?? "", className: "tag",
+      oninput: (e) => { s.plugTag = e.target.value; },
+    })),
+  ));
+  card6.append(el("div", { className: "row" },
+    field("Name at checkout, plugs only", el("input", {
+      value: s.plugDisplayName ?? "", style: "width:260px",
+      oninput: (e) => { s.plugDisplayName = e.target.value; },
+    })),
+    field("Name at checkout, mixed cart", el("input", {
+      value: s.mixedDisplayName ?? "", style: "width:420px",
+      oninput: (e) => { s.mixedDisplayName = e.target.value; },
+    })),
+  ));
+  card6.append(el("p", { className: "hint" },
+    `A cart of $${((s.plugFreeThresholdCents - 1) / 100).toFixed(2)} of plugs is charged ` +
+    `${money(s.plugFlatRateCents)}; $${(s.plugFreeThresholdCents / 100).toFixed(2)} ships free.`));
+  section.append(card6);
+
+  const card7 = el("div", { className: "card" });
+  card7.append(el("label", {}, "Seasonal shipping restriction"));
+  card7.append(el("div", { className: "row", style: "margin-top:6px" },
+    field("Status", select(String(s.stateRestrictionEnabled),
+      [["false", "Off \u2014 ship anywhere a pricing tier covers"],
+       ["true", "On \u2014 ship only to the states below"]],
+      (v) => { s.stateRestrictionEnabled = v === "true"; render(); })),
+  ));
+  card7.append(el("p", { className: "hint" },
+    "Applies to EVERY cart \u2014 trees, shrubs and plugs alike. The limit is transit " +
+    "time and heat, not what is in the box, so a tree takes as long in a truck as a " +
+    "tray of plugs. Turning this on withholds rates entirely rather than charging " +
+    "more: affected customers see no shipping option at all."));
+  if (s.stateRestrictionEnabled) {
+    card7.append(el("div", { className: "row" },
+      field(`Shipping to (${(s.allowedShippingStates ?? []).length} states)`, el("input", {
+        value: (s.allowedShippingStates ?? []).join(", "),
+        style: "width:100%;min-width:420px",
+        oninput: (e) => { s.allowedShippingStates = parseStates(e.target.value); },
+        onchange: () => render(),
+      })),
+    ));
+    const closed = US_STATES.filter((c) => !(s.allowedShippingStates ?? []).includes(c));
+    card7.append(el("div", { className: "warn" },
+      `No shipping option of any kind for these ${closed.length} states: ` +
+      `${closed.join(", ")}. Customers there cannot check out.`));
+  }
+  section.append(card7);
+
   const msg = el("span", { id: "setMsg" });
   section.append(el("div", { className: "bar" },
     el("button", {

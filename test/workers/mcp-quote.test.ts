@@ -27,7 +27,10 @@ beforeEach(async () => {
   clearCacheMemo();
   http = installFetchStub();
   ({ shopId, callbackToken } = await seedShop());
-  await writeTags(env.DB, shopId, [{ id: "222", tags: ["small_tree"] }]);
+  await writeTags(env.DB, shopId, [
+    { id: "222", tags: ["small_tree"] },
+    { id: "333", tags: ["plug"] },
+  ]);
   // Production has a blank origin override; these tests need a usable one.
   await env.DB.prepare(`UPDATE settings SET origin_json = ? WHERE shop_id = ?`)
     .bind(
@@ -344,3 +347,104 @@ function zipPlace(zip: string): { state: string; city: string } {
     }[zip] ?? { state: "NY", city: "Albany" }
   );
 }
+
+describe("plug reporting", () => {
+  it("reports the plug working separately from the UPS and box figures", async () => {
+    const { output } = await callTool("quote", {
+      items: [{ tag: "plug", quantity: 6, weightLb: 0.2, priceCents: 500 }],
+      destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
+    });
+
+    const quote = output.quotes[0];
+    expect(quote.plugs).toEqual({
+      subtotalCents: 3000,
+      freeThresholdCents: 4900,
+      freeThresholdMet: false,
+      chargeCents: 1400,
+      mixedWithWoody: false,
+    });
+    // Nothing from the UPS side, because the plug path never goes there.
+    expect(quote.upsPublishedRate).toBeNull();
+    expect(quote.tierApplied).toBeNull();
+    expect(quote.boxes).toEqual([]);
+    expect(quote.rates[0].priceCents).toBe(1400);
+  });
+
+  it("reports the threshold being met", async () => {
+    const { output } = await callTool("quote", {
+      items: [{ tag: "plug", quantity: 1, weightLb: 0.2, priceCents: 4900 }],
+      destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
+    });
+
+    expect(output.quotes[0].plugs).toMatchObject({ freeThresholdMet: true, chargeCents: 0 });
+    expect(output.quotes[0].rates[0].priceCents).toBe(0);
+  });
+
+  it("shows both halves of a mixed cart", async () => {
+    http.rating.body = upsRateResponse({ "03": 100 });
+
+    const { output } = await callTool("quote", {
+      items: [
+        { tag: "small_tree", quantity: 1, weightLb: 5, priceCents: 9900 },
+        { tag: "plug", quantity: 6, weightLb: 0.2, priceCents: 500 },
+      ],
+      destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
+    });
+
+    const quote = output.quotes[0];
+    expect(quote.plugs).toMatchObject({ subtotalCents: 3000, chargeCents: 1400, mixedWithWoody: true });
+    expect(quote.upsPublishedRate).toBe(100);
+    expect(quote.tierApplied).toBe("Near");
+    // 5600 woody + 1400 plug, and the boxes hold only the tree.
+    expect(quote.rates[0].priceCents).toBe(7000);
+    expect(quote.boxes.flatMap((b: any) => b.contents)).toEqual(["small_tree"]);
+  });
+
+  it("reports null plugs for a woody-only cart", async () => {
+    http.rating.body = upsRateResponse({ "03": 100 });
+
+    const { output } = await callTool("quote", {
+      items: [{ tag: "small_tree", quantity: 1, weightLb: 5 }],
+      destinations: [{ state: "NY", zip: "12211", city: "Albany" }],
+    });
+
+    expect(output.quotes[0].plugs).toBeNull();
+    expect(output.quotes[0].stateBlocked).toBeNull();
+  });
+
+  it("reports a seasonal state block as the reason for no rates", async () => {
+    await env.DB.prepare(
+      `UPDATE settings SET state_restriction_enabled = 1 WHERE shop_id = ?`,
+    ).bind(shopId).run();
+
+    // Trees, not plugs: the restriction is shop-wide.
+    const { output } = await callTool("quote", {
+      items: [{ tag: "small_tree", quantity: 1, weightLb: 5 }],
+      destinations: [{ state: "CA", zip: "95210", city: "Stockton" }],
+    });
+
+    const quote = output.quotes[0];
+    expect(quote.rates).toEqual([]);
+    expect(quote.stateBlocked).toContain("CA");
+    expect(quote.stateBlocked).toContain("seasonal shipping restriction");
+  });
+});
+
+describe("get_config plug settings", () => {
+  it("restates the plug rule rather than leaving loose settings keys", async () => {
+    const { output } = await callTool("get_config");
+
+    expect(output.plugPricing).toMatchObject({
+      tag: "plug",
+      flatRateCents: 1400,
+      freeThresholdCents: 4900,
+      displayName: "First Week of May - UPS",
+    });
+    expect(output.plugPricing.howItWorks).toContain("skip box packing and UPS");
+
+    // Reported separately, because it is not a plug rule.
+    expect(output.shippingRestriction.enabled).toBe(false);
+    expect(output.shippingRestriction.allowedStates).toHaveLength(31);
+    expect(output.shippingRestriction.howItWorks).toContain("ships anywhere");
+  });
+});

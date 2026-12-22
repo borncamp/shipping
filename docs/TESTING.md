@@ -28,6 +28,8 @@ src/ups/rating.test.ts            request building, response parsing
 src/ups/hosts.test.ts             CIE vs production selection
 src/carrier/pricing.test.ts       the calibration formula, incl. zone tiers
 src/carrier/tiers.test.ts         state -> tier lookup and tier validation
+src/carrier/plugs.test.ts         the flat plug rule and its threshold boundary
+src/carrier/restrictions.test.ts  the seasonal shipping restriction, shop-wide
 src/mcp/rpc.test.ts               JSON-RPC: versions, notifications, tool errors
 src/mcp/auth.test.ts              header token parsing, and closed-by-default
 src/admin/auth.test.ts            session signing, expiry, cookies
@@ -48,6 +50,7 @@ test/workers/pricing-tiers.test.ts zone tiers end to end, incl. the 0006 upgrade
 test/workers/rate-presentation.test.ts what checkout shows: wording, and no delivery dates
 test/workers/mcp-auth.test.ts     every refusal is a 404, and no secret in a URL
 test/workers/mcp-quote.test.ts    quote == the carrier callback, for one request
+test/workers/plug-pricing.test.ts plugs end to end: plug-only, mixed, fallback, restriction
 test/workers/shopify-auth.test.ts client credentials grant, token caching
 test/workers/helpers.ts           schema reset, seeding, payload builders
 test/workers/fetch-stub.ts        per-test control of outbound HTTP
@@ -85,6 +88,18 @@ route: orders ship in a window months out, so a transit time reads as a promise.
 Tests assert on the response body Shopify actually receives, and one serialises
 each rate and greps it for transit wording, so a future field cannot reintroduce
 an estimate by a path nobody thought to assert on.
+
+**The seasonal restriction is shop-wide.** The tests assert the case that
+distinguishes it from a plug rule: a TREES-ONLY cart to a closed state gets no
+rates either. An earlier draft had it blocking only carts containing plugs, which
+was wrong, so that asymmetry is now pinned in both directions.
+
+**The plug rule.** Plugs bypass packing and UPS entirely, so the tests assert the
+absences as well as the price: zero UPS rating calls and zero UPS token fetches
+on a plug-only cart, nothing in the packing result, and the charge surviving a
+UPS outage. The $49.00 threshold boundary is pinned at exactly the threshold and
+one cent below it, since ">= free" versus "> free" is a one-character difference
+nobody notices until a customer does.
 
 **The failure modes.** UPS timing out, UPS erroring, OAuth failing, the tag
 lookup failing, the rate log write failing — each has a test asserting the

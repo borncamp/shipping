@@ -123,6 +123,63 @@ invisible to the shopper. Its name is the constant `FALLBACK_SERVICE_NAME` in
 [src/carrier/quote.ts](src/carrier/quote.ts); keep it in step with
 `display_name` when the ship window changes.
 
+### Plugs
+
+Plugs do not go through the box packer or UPS at all. They are light seedlings in
+trays, so a published rate for a box they don't really travel in was a poor proxy
+for what shipping them costs. Instead:
+
+```
+plug subtotal  = sum(unit price x quantity) for plug-tagged lines only
+plug charge    = subtotal < plugFreeThresholdCents ? plugFlatRateCents : 0
+```
+
+Defaults are $14.00 flat, free at $49.00. **Only plug lines count toward the
+threshold** — $200 of trees alongside $30 of plugs still pays the flat rate,
+because the threshold is about plug volume, not order value.
+
+No pricing tier, `percentAdjust`, `flatAdjust`, `minPrice` or handling fee
+touches the plug charge; there is no published rate for them to adjust. On a
+mixed cart the charge is added to the finished woody price, after all of that
+has been applied.
+
+What checkout shows:
+
+| Cart | Rate |
+|---|---|
+| Plugs only | `plugDisplayName`, price = plug charge (including $0) |
+| Woody only | unchanged — `service_config.display_name`, UPS-derived |
+| Mixed | `mixedDisplayName`, price = woody price + plug charge |
+
+If UPS fails, the woody half falls back to the flat per-box estimate and the plug
+charge is still added — it never depended on UPS. A plug-only cart never calls
+UPS and never reaches the fallback.
+
+"Plug box 10x10x6" remains in the box table but is no longer used by the plug
+path. The plug tag is matched even if that box is disabled, so turning it off
+cannot silently send plugs back through the packer.
+
+### Seasonal shipping restriction
+
+Past a point in the season the store stops shipping to the far west and the deep
+south. **Settings → Seasonal shipping restriction** turns that on, and it applies
+to **every cart — trees, shrubs and plugs alike**. The limit is transit time and
+heat, not what is in the box: a tree in a 72-inch carton spends the same days in
+a truck as a tray of plugs.
+
+When on, a destination outside `allowedShippingStates` gets **no shipping option
+at all**. The check runs before anything else in the pipeline, so a closed
+destination costs neither a UPS call nor a Shopify tag lookup.
+
+The default list is the in-season footprint — 31 states, excluding the west (AZ,
+CA, CO, ID, MT, NV, OR, UT, WA, WY and others) and parts of the deep south. It
+defaults to **off**, because switching it on withholds rates across roughly
+twenty states and should be deliberate.
+
+A state can have a pricing tier and still be closed: the restriction wins. An
+empty allow-list is refused rather than saved, since it would close the store
+everywhere.
+
 ## Claude connector (MCP)
 
 The app exposes a read-only [MCP](https://modelcontextprotocol.io) endpoint at
@@ -133,7 +190,7 @@ Two tools:
 
 | Tool | Does |
 |---|---|
-| `get_config` | settings, services, tiers + states, boxes + loadouts, tag vocabulary |
+| `get_config` | settings, services, tiers + states, boxes + loadouts, tag vocabulary, the plug rule, the seasonal restriction |
 | `quote` | prices a cart to up to 20 destinations at once, through the same pipeline as checkout |
 
 `quote` returns the chosen boxes, billable weights, the raw UPS rate, the tier
@@ -246,7 +303,7 @@ which profiles are currently attached, so you can always tell.
 ./deploy.sh dev         # run locally against a local D1
 ./deploy.sh logs        # tail production logs
 
-npm test                # all 452 tests
+npm test                # all 516 tests
 npm run test:unit       # pure logic only, ~1s
 npm run test:workers    # D1-backed integration, runs in workerd
 npm run typecheck
