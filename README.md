@@ -168,17 +168,25 @@ kept out of the UPS request — UPS prices a shipment as one total across all it
 packages, so leaving it in would fold its cost into that total and then charge it
 again by rule.
 
-That is how plugs work: they pack into "Plug box 10x10x6" like anything else, and
-the box is priced flat because it costs about the same to ship every time. The
-admin warns if a rule-priced box has no enabled rule, since it would otherwise
-ship for nothing.
+That is how plugs work: they pack into "Plug box 10x8x6" like anything else, and
+the box is priced flat because it costs about the same to ship every time.
+
+The plug rule uses `set_price`, not `flat_per_box`: an order of plugs is $14 (or
+free over $49) **however many trays it takes**, so the box count must not
+multiply it. Plug box dimensions and capacity are therefore bookkeeping — they
+decide how many boxes the packing report shows, and nothing about the price.
+
+Two things the admin warns about, both of which fail silently otherwise: a
+rule-priced box with no enabled rule, which would ship for nothing; and a rule
+naming a box that does not exist, since **rules reference a box by name and
+renaming a box does not move its rules**.
 
 #### What ships today
 
 | Rule | Priority | Effect |
 |---|---|---|
 | Japanese beetle season restriction | 0 | blocks every cart to a state outside the 31 listed, June 1 – Oct 31 |
-| Plug box flat rate | 10 | $14.00 per plug box |
+| Plug box flat rate | 10 | $14.00 for the order, however many trays |
 | Plug free shipping | 20 | free once plug merchandise in the box reaches $49.00 |
 | Box packing fee | 30 | $5.50 per UPS-priced box |
 | Handling | 40 | $0.00, a placeholder where the old handling fee lived |
@@ -309,7 +317,7 @@ which profiles are currently attached, so you can always tell.
 ./deploy.sh dev         # run locally against a local D1
 ./deploy.sh logs        # tail production logs
 
-npm test                # all 547 tests
+npm test                # all 549 tests
 npm run test:unit       # pure logic only, ~1s
 npm run test:workers    # D1-backed integration, runs in workerd
 npm run typecheck

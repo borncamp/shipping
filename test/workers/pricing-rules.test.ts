@@ -144,14 +144,29 @@ describe("box packing fee", () => {
 });
 
 describe("plug rules", () => {
-  it("charge per plug box, so two boxes cost twice", async () => {
-    // 11 cheap plugs: two boxes (10 per box), still under the $49 threshold.
+  it("charge once per order, however many boxes the plugs take", async () => {
+    // 21 cheap plugs: two boxes at 20 per box, still under the $49 threshold.
+    // set_price replaces the amount, so the second box adds nothing.
     const result = await quoteAt(
-      cart([{ productId: PLUG, quantity: 11, priceCents: 400 }]),
+      cart([{ productId: PLUG, quantity: 21, priceCents: 200 }]),
       new Date("2026-12-21T16:00:00Z"),
     );
     expect(result.packing.boxes).toHaveLength(2);
-    expect(result.rates[0]!.total_price).toBe("2800");
+    expect(result.rates[0]!.total_price).toBe("1400");
+  });
+
+  it("charge the same for one box as for five", async () => {
+    const one = await quoteAt(
+      cart([{ productId: PLUG, quantity: 5, priceCents: 200 }]),
+      new Date("2026-12-21T16:00:00Z"),
+    );
+    const many = await quoteAt(
+      cart([{ productId: PLUG, quantity: 100, priceCents: 40 }]),
+      new Date("2026-12-21T16:00:00Z"),
+    );
+    expect(many.packing.boxes.length).toBeGreaterThan(one.packing.boxes.length);
+    expect(many.rates[0]!.total_price).toBe(one.rates[0]!.total_price);
+    expect(one.rates[0]!.total_price).toBe("1400");
   });
 
   it("go free once the plug subtotal reaches the threshold", async () => {

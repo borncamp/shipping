@@ -790,6 +790,18 @@ function renderRules() {
   table.append(body);
   section.append(el("div", { className: "scroll" }, table));
 
+  // Rules name a box by its NAME, so renaming a box on the Boxes tab orphans
+  // every rule pointing at it -- and an orphaned rule simply never fires.
+  const boxNames = new Set((config.boxes ?? []).map((b) => b.name));
+  const orphans = rules.filter(
+    (r) => r.enabled && r.scope === "box" && r.scopeValue !== "*" && !boxNames.has(r.scopeValue));
+  if (orphans.length > 0) {
+    section.append(el("div", { className: "err" },
+      `These rules name a box that does not exist, so they never fire: ` +
+      orphans.map((r) => `"${r.name}" \u2192 ${r.scopeValue}`).join(", ") +
+      ". Renaming a box does not move its rules."));
+  }
+
   const msg = el("span", { id: "ruleMsg" });
   section.append(el("div", { className: "bar" },
     el("button", {

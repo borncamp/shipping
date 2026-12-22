@@ -96,17 +96,17 @@ export async function seedShop(domain = "test-shop.myshopify.com"): Promise<{
 }
 
 /**
- * The plug box, as production has it: holds 10, priced by rule not by UPS.
+ * The plug box, as production has it: holds 20, priced by rule not by UPS.
  *
  * `seedDefaults` ships only the two worked-example boxes, so a test that cares
  * how plugs are priced has to add this. Production grew it through the admin.
  */
-export async function seedPlugBox(shopId: number, name = "Plug box 10x10x6"): Promise<void> {
+export async function seedPlugBox(shopId: number, name = "Plug box 10x8x6"): Promise<void> {
   const box = await env.DB.prepare(
     `INSERT INTO boxes
        (shop_id, name, sort_order, length_in, width_in, height_in,
         tare_weight_lb, max_weight_lb, ups_priced)
-     VALUES (?, ?, 99, 10, 10, 6, 1, 150, 0) RETURNING id`,
+     VALUES (?, ?, 99, 10, 8, 6, 1, 150, 0) RETURNING id`,
   )
     .bind(shopId, name)
     .first<{ id: number }>();
@@ -118,7 +118,7 @@ export async function seedPlugBox(shopId: number, name = "Plug box 10x10x6"): Pr
     .first<{ id: number }>();
 
   await env.DB.prepare(
-    `INSERT INTO box_loadout_items (loadout_id, tag, qty) VALUES (?, 'plug', 10)`,
+    `INSERT INTO box_loadout_items (loadout_id, tag, qty) VALUES (?, 'plug', 20)`,
   )
     .bind(loadout!.id)
     .run();

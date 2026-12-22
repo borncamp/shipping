@@ -455,7 +455,7 @@ describe("get_config pricing rules", () => {
       "Plug box flat rate",
       "Plug free shipping",
     ]);
-    expect(byName["Plug box flat rate"].action).toBe("flat_per_box");
+    expect(byName["Plug box flat rate"].action).toBe("set_price");
     expect(byName["Plug box flat rate"].actionValue).toBe(1400);
     expect(byName["Box packing fee"].enabled).toBe(true);
     expect(byName["Japanese beetle season restriction"].summary).toContain("06-01 to 10-31");
@@ -466,7 +466,7 @@ describe("get_config pricing rules", () => {
     await seedPlugBox(shopId);
     const { output } = await callTool("get_config");
 
-    const plugBox = output.boxes.find((b: any) => b.name === "Plug box 10x10x6");
+    const plugBox = output.boxes.find((b: any) => b.name === "Plug box 10x8x6");
     expect(plugBox.upsPriced).toBe(false);
     expect(output.boxes.filter((b: any) => b.upsPriced).length).toBeGreaterThan(0);
   });
